@@ -157,7 +157,7 @@ public enum HawkTheme {
     }
 
     // MARK: - Native iOS System Bar Styling
-    public static func configureSystemAppearance() {
+    @MainActor public static func configureSystemAppearance() {
         #if canImport(UIKit)
         // Configure Native UITabBar
         let tabAppearance = UITabBarAppearance()

@@ -18,56 +18,56 @@ public struct MainTabView: View {
         HawkTheme.configureSystemAppearance()
     }
 
+    @ViewBuilder private var miniPlayer: some View {
+        if let song = coordinator.currentSong {
+            MiniPlayerView(
+                song: song,
+                isPlaying: coordinator.isPlaying,
+                isBuffering: coordinator.isBuffering,
+                onPlayPause: { coordinator.togglePlayPause() },
+                onNext: { coordinator.next() },
+                onTap: {
+                    withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) {
+                        coordinator.showNowPlaying = true
+                    }
+                }
+            )
+            .transition(.asymmetric(
+                insertion: .move(edge: .bottom).combined(with: .opacity),
+                removal: .move(edge: .bottom).combined(with: .opacity)
+            ))
+            .animation(.spring(response: 0.38, dampingFraction: 0.82), value: coordinator.currentSong?.id)
+        }
+    }
+
     public var body: some View {
         ZStack(alignment: .bottom) {
             TabView(selection: $selectedTab) {
-                HomeView()
+                HomeView().safeAreaInset(edge: .bottom, spacing: 0) { miniPlayer }
                     .tabItem {
                         Label("Home", systemImage: "house.fill")
                     }
                     .tag(0)
 
-                ExploreView()
+                ExploreView().safeAreaInset(edge: .bottom, spacing: 0) { miniPlayer }
                     .tabItem {
                         Label("Explore", systemImage: "safari.fill")
                     }
                     .tag(1)
 
-                SearchView()
+                SearchView().safeAreaInset(edge: .bottom, spacing: 0) { miniPlayer }
                     .tabItem {
                         Label("Search", systemImage: "magnifyingglass")
                     }
                     .tag(2)
 
-                LibraryView()
+                LibraryView().safeAreaInset(edge: .bottom, spacing: 0) { miniPlayer }
                     .tabItem {
                         Label("Library", systemImage: "square.stack.fill")
                     }
                     .tag(3)
             }
             .accentColor(HawkTheme.primaryAccent)
-
-            // Docked Mini Player with smooth spring entrance & exit
-            if let song = coordinator.currentSong {
-                MiniPlayerView(
-                    song: song,
-                    isPlaying: coordinator.isPlaying,
-                    isBuffering: coordinator.isBuffering,
-                    onPlayPause: { coordinator.togglePlayPause() },
-                    onNext: { coordinator.next() },
-                    onTap: {
-                        withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) {
-                            coordinator.showNowPlaying = true
-                        }
-                    }
-                )
-                .transition(.asymmetric(
-                    insertion: .move(edge: .bottom).combined(with: .opacity),
-                    removal: .move(edge: .bottom).combined(with: .opacity)
-                ))
-                .animation(.spring(response: 0.38, dampingFraction: 0.82), value: coordinator.currentSong?.id)
-                .padding(.bottom, 54) // Positioned directly over system bottom tab bar
-            }
         }
 #if os(iOS)
         .fullScreenCover(isPresented: $coordinator.showNowPlaying) {
@@ -109,13 +109,19 @@ public struct MainTabView: View {
         }
 #endif
         .preferredColorScheme(activeColorScheme)
+        .alert("Playback Error", isPresented: Binding(get: { coordinator.errorMessage != nil }, set: { if !$0 { coordinator.errorMessage = nil } })) {
+            Button("OK", role: .cancel) { coordinator.errorMessage = nil }
+        } message: { Text(coordinator.errorMessage ?? "") }
     }
 }
 
 // MARK: - Live Home View
 struct HomeView: View {
     @State private var trendingSongs: [Song] = []
+    @State private var libraryArtists: [Song] = []
+    @State private var homeAlbums: [String: AlbumsView.AlbumItem] = [:]
     @State private var madeForYouSongs: [Song] = []
+    @State private var personalized = false
     @State private var jumpBackInSongs: [Song] = []
     @State private var topHits: [Song] = []
     @State private var featuredSong: Song?
@@ -168,7 +174,7 @@ struct HomeView: View {
                                         .foregroundColor(HawkTheme.textTertiary)
                                 }
                                 Spacer()
-                                Image("hawk-logo", bundle: .main)
+                                Image(systemName: "bird.fill")
                                     .resizable()
                                     .aspectRatio(contentMode: .fit)
                                     .frame(width: 40, height: 40)
@@ -205,20 +211,35 @@ struct HomeView: View {
 
                             // Section 2: Made For You (1:1 Artwork Carousel)
                             if !madeForYouSongs.isEmpty {
-                                carouselSection(
-                                    title: "Made For You",
-                                    subtitle: "Personalised daily mix",
-                                    songs: madeForYouSongs
-                                )
+                                VStack(alignment: .leading, spacing: 12) {
+                                    Text(personalized ? "Albums For You" : "Discover Albums")
+                                        .font(.title2.bold())
+                                        .padding(.horizontal, 20)
+                                    ScrollView(.horizontal, showsIndicators: false) {
+                                        LazyHStack(spacing: 16) {
+                                            ForEach(madeForYouSongs) { song in
+                                                if let album = homeAlbums[albumKey(song)] {
+                                                    NavigationLink {
+                                                        AlbumDetailView(album: album)
+                                                    } label: {
+                                                        SongCardView(song: song, albumTitle: album.title)
+                                                    }
+                                                    .buttonStyle(.plain)
+                                                }
+                                            }
+                                        }
+                                        .padding(.horizontal, 20)
+                                    }
+                                }
                             }
 
                             // Section 3: Popular Artists (Circular Avatars)
                             VStack(alignment: .leading, spacing: 14) {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("Favorite Artists")
+                                    Text(libraryArtists.isEmpty ? "Explore Artists" : "Artists From Your Library")
                                         .font(.system(size: 22, weight: .bold))
                                         .foregroundColor(HawkTheme.textPrimary)
-                                    Text("Explore their complete catalogues")
+                                    Text(libraryArtists.isEmpty ? "Find tracks by these artists" : "Browse tracks by artists you listen to")
                                         .font(.system(size: 13))
                                         .foregroundColor(HawkTheme.textTertiary)
                                 }
@@ -226,34 +247,21 @@ struct HomeView: View {
 
                                 ScrollView(.horizontal, showsIndicators: false) {
                                     HStack(spacing: 18) {
-                                        ForEach(popularArtists, id: \.name) { artist in
-                                            Button {
-                                                Task {
-                                                    let results = (try? await JioSaavnSource().search(query: artist.query)) ?? []
-                                                    if let first = results.first {
-                                                        coordinator.play(song: first, context: results)
-                                                    }
-                                                }
+                                        ForEach(homeArtists, id: \.name) { artist in
+                                            NavigationLink {
+                                                GenreDetailView(title: artist.name, searchQuery: artist.query, accentColor: HawkTheme.primaryAccent)
                                             } label: {
                                                 VStack(spacing: 8) {
-                                                    ZStack {
-                                                        Circle()
-                                                            .fill(LinearGradient(
-                                                                colors: [HawkTheme.cardBackground, HawkTheme.primaryAccent.opacity(0.35)],
-                                                                startPoint: .topLeading,
-                                                                endPoint: .bottomTrailing
-                                                            ))
-                                                            .frame(width: 80, height: 80)
-                                                            .overlay(
-                                                                Circle()
-                                                                    .strokeBorder(Color.white.opacity(0.12), lineWidth: 1)
-                                                            )
-                                                            .shadow(color: .black.opacity(0.3), radius: 6, y: 3)
-
-                                                        Image(systemName: "music.mic")
-                                                            .font(.system(size: 28))
-                                                            .foregroundColor(HawkTheme.textPrimary)
+                                                    AsyncImage(url: artist.artwork) { phase in
+                                                        if let image = phase.image {
+                                                            image.resizable().scaledToFill()
+                                                        } else {
+                                                            Circle().fill(HawkTheme.cardBackground)
+                                                                .overlay(Image(systemName: "music.mic").font(.title2))
+                                                        }
                                                     }
+                                                    .frame(width: 80, height: 80)
+                                                    .clipShape(Circle())
 
                                                     Text(artist.name)
                                                         .font(.system(size: 12, weight: .semibold))
@@ -274,7 +282,7 @@ struct HomeView: View {
                             if !trendingSongs.isEmpty {
                                 carouselSection(
                                     title: "Trending Worldwide",
-                                    subtitle: "What listeners are playing right now",
+                                    subtitle: "Browse popular picks",
                                     songs: trendingSongs
                                 )
                             }
@@ -286,7 +294,7 @@ struct HomeView: View {
                                         Text("Top Charts")
                                             .font(.system(size: 22, weight: .bold))
                                             .foregroundColor(HawkTheme.textPrimary)
-                                        Text("Most played this week")
+                                        Text("Explore more tracks")
                                             .font(.system(size: 13))
                                             .foregroundColor(HawkTheme.textTertiary)
                                     }
@@ -308,7 +316,7 @@ struct HomeView: View {
                             }
                         }
                         .padding(.top, 12)
-                        .padding(.bottom, 110) // Padding for docked miniplayer
+                        .padding(.bottom, 16)
                     }
                     .refreshable {
                         await loadHomeData()
@@ -357,6 +365,18 @@ struct HomeView: View {
         }
     }
 
+    private var homeArtists: [(name: String, query: String, artwork: URL?)] {
+        if libraryArtists.isEmpty {
+            return popularArtists.map { ($0.name, $0.query, nil) }
+        }
+        return libraryArtists.map { ($0.artist, $0.artist, $0.artworkURL) }
+    }
+
+    private func albumKey(_ song: Song) -> String {
+        if let id = song.albumId, !id.isEmpty { return (song.sourceId ?? "") + "|" + id }
+        return "\(song.artist)|\(song.albumTitle ?? "")".lowercased()
+    }
+
     private func loadHomeData() async {
         isLoading = true
 
@@ -369,23 +389,30 @@ struct HomeView: View {
 
         let (saavn, yt, pop) = await (saavnTrending, ytTrending, popMix)
 
-        let dedupedTrending = TrackDeduplicator.deduplicate(saavn + yt)
-        let dedupedPop = TrackDeduplicator.deduplicate(pop + yt)
-
-        self.trendingSongs = dedupedTrending
-        self.madeForYouSongs = dedupedPop
-        self.topHits = TrackDeduplicator.deduplicate(yt + saavn)
-        self.featuredSong = dedupedTrending.first ?? dedupedPop.first
-
-        // Jump Back In uses actual listening history, falling back to favorites or top trending
         let history = await ListeningStatsRecorder.shared.getRecentlyPlayed()
-        if !history.isEmpty {
-            self.jumpBackInSongs = history
-        } else if !favs.isEmpty {
-            self.jumpBackInSongs = favs
-        } else {
-            self.jumpBackInSongs = Array(dedupedTrending.prefix(6))
+        let saved = await PlaylistStore.shared.getAllPlaylists().flatMap(\.songs)
+        var artists = Set<String>()
+        libraryArtists = Array((history + favs + saved).lazy.filter {
+            let name = $0.artist.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return !name.isEmpty && name != "unknown artist" && artists.insert(name).inserted
+        }.prefix(12))
+        let discovery = TrackDeduplicator.deduplicate(saavn + pop + yt).filter { !$0.isVideo }
+        let albums = TrackDeduplicator.deduplicate(history + favs + saved).filter { $0.albumTitle?.isEmpty == false && !$0.isVideo }
+        let candidates = albums.isEmpty ? discovery.filter { $0.albumTitle?.isEmpty == false } : albums
+        let grouped = Dictionary(grouping: candidates, by: albumKey)
+        homeAlbums = grouped.compactMapValues { tracks in
+            guard let first = tracks.first, let title = first.albumTitle else { return nil }
+            return AlbumsView.AlbumItem(title: title, artist: first.artist, artworkURL: first.artworkURL, tracks: tracks)
         }
+        var albumKeys = Set<String>()
+        madeForYouSongs = Array(candidates.filter { albumKeys.insert(albumKey($0)).inserted }.prefix(12))
+        personalized = !albums.isEmpty
+        jumpBackInSongs = Array(history.prefix(12))
+        featuredSong = discovery.first
+        let shown = Set((jumpBackInSongs + madeForYouSongs + Array(discovery.prefix(1))).map(\.canonicalKey))
+        let remaining = discovery.filter { !shown.contains($0.canonicalKey) }
+        trendingSongs = Array(remaining.prefix(12))
+        topHits = Array(remaining.dropFirst(12).prefix(20))
         self.isLoading = false
     }
 }
@@ -504,6 +531,7 @@ struct ExploreView: View {
                                             VStack(alignment: .leading) {
                                                 Spacer()
                                                 Text(genre.0)
+                                                    .multilineTextAlignment(.leading)
                                                     .font(.system(size: 16, weight: .bold))
                                                     .foregroundColor(.white)
                                                     .padding(12)
@@ -519,7 +547,7 @@ struct ExploreView: View {
                             }
                         }
                         .padding(.horizontal)
-                        .padding(.bottom, 100)
+                        .padding(.bottom, 16)
                     }
                     .padding(.top, 16)
                 }
@@ -570,7 +598,11 @@ struct GenreDetailView: View {
 
 // MARK: - Live Search View
 struct SearchView: View {
+    @State private var searchTask: Task<Void, Never>?
     @State private var query = ""
+    @AppStorage("hawk_recent_searches") private var recentSearches = ""
+    @State private var searchError: String?
+    @State private var partialSearch = false
     @State private var selectedSource = 0 // 0: All, 1: YouTube, 2: JioSaavn
     @State private var results: [Song] = []
     @State private var isSearching = false
@@ -584,7 +616,7 @@ struct SearchView: View {
                     Picker("Source", selection: $selectedSource) {
                         Text("All").tag(0)
                         Text("YouTube Music").tag(1)
-                        Text("JioSaavn (320k)").tag(2)
+                        Text("JioSaavn").tag(2)
                     }
                     .pickerStyle(.segmented)
                     .padding(.horizontal)
@@ -604,61 +636,81 @@ struct SearchView: View {
                             .foregroundColor(HawkTheme.textSecondary)
                             .padding(.top, 8)
                         Spacer()
-                    } else if results.isEmpty && !query.isEmpty {
+                    } else if results.isEmpty && !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         Spacer()
                         VStack(spacing: 8) {
                             Image(systemName: "magnifyingglass")
                                 .font(.system(size: 40))
                                 .foregroundColor(HawkTheme.textTertiary)
-                            Text("No tracks found for '\(query)'")
+                            Text(searchError ?? "No tracks found for '\(query)'")
                                 .font(.subheadline)
                                 .foregroundColor(HawkTheme.textSecondary)
                         }
                         Spacer()
                     } else if results.isEmpty {
-                        Spacer()
-                        VStack(spacing: 8) {
-                            Image(systemName: "music.note")
-                                .font(.system(size: 44))
-                                .foregroundColor(HawkTheme.textTertiary)
-                            Text("Search songs, artists, or albums")
-                                .font(.headline)
-                                .foregroundColor(HawkTheme.textSecondary)
-                            Text("Type to search live across YouTube Music and JioSaavn")
-                                .font(.caption)
-                                .foregroundColor(HawkTheme.textTertiary)
-                        }
-                        Spacer()
-                    } else {
-                        List(results) { song in
-                            Button {
-                                coordinator.play(song: song, context: results)
-                            } label: {
-                                SongRowView(song: song)
-                            }
-                            .buttonStyle(.plain)
-                            .contextMenu {
-                                Button {
-                                    Task {
-                                        _ = await PlaylistStore.shared.toggleFavorite(song: song)
+                        List {
+                            if !recentSearches.isEmpty {
+                                Section("Recent Searches") {
+                                    ForEach(recentSearches.split(separator: "\n").map(String.init), id: \.self) { term in
+                                        Button { query = term } label: { Label(term, systemImage: "clock") }
                                     }
-                                } label: {
-                                    Label("Add to Favorites", systemImage: "heart")
                                 }
-                                Button {
-                                    coordinator.play(song: song, context: results)
-                                } label: {
-                                    Label("Play Immediately", systemImage: "play")
+                            }
+                            Section("Browse Music") {
+                                ForEach(["Pop Hits", "Hip-Hop", "Rock", "Chill & Lo-Fi", "Bollywood", "Electronic"], id: \.self) { genre in
+                                    Button { query = genre } label: { Label(genre, systemImage: "music.note") }
                                 }
                             }
                         }
                         .scrollContentBackground(.hidden)
-                        .padding(.bottom, 60)
+                    } else {
+                        List {
+                            if partialSearch {
+                                Label("One music service is unavailable", systemImage: "exclamationmark.circle")
+                                    .foregroundStyle(.secondary)
+                            }
+                            ForEach(results) { song in
+                                Button {
+                                    coordinator.play(song: song, context: results)
+                                } label: {
+                                    SongRowView(song: song)
+                                }
+                                .buttonStyle(.plain)
+                                .contextMenu {
+                                    Button {
+                                        Task {
+                                            _ = try? await PlaylistStore.shared.toggleFavorite(song: song)
+                                        }
+                                    } label: {
+                                        Label("Add to Favorites", systemImage: "heart")
+                                    }
+                                    Button {
+                                        coordinator.play(song: song, context: results)
+                                    } label: {
+                                        Label("Play Immediately", systemImage: "play")
+                                    }
+                                    Button {
+                                        Task {
+                                            do { try await DownloadManager.shared.download(song: song) }
+                                            catch { coordinator.errorMessage = error.localizedDescription }
+                                        }
+                                    } label: { Label("Download for Offline", systemImage: "arrow.down.circle") }
+                                }
+                            }
+                        }
+                        .scrollContentBackground(.hidden)
+                        .padding(.bottom, 16)
                     }
                 }
             }
             .navigationTitle("Search")
-            .searchable(text: $query, prompt: "Songs, Artists, Albums...")
+            .searchable(text: $query, prompt: "Search tracks by song, artist, or album")
+            .onSubmit(of: .search) {
+                let term = query.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+                guard !term.isEmpty else { return }
+                let previous = recentSearches.split(separator: "\n").map(String.init).filter { $0.caseInsensitiveCompare(term) != .orderedSame }
+                recentSearches = ([term] + previous).prefix(8).joined(separator: "\n")
+            }
             .onChange(of: query) { _, newQuery in
                 triggerSearch(for: newQuery)
             }
@@ -666,7 +718,11 @@ struct SearchView: View {
     }
 
     private func triggerSearch(for text: String) {
+        searchTask?.cancel()
+        let requestedSource = selectedSource
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        searchError = nil
+        partialSearch = false
         guard !clean.isEmpty else {
             results = []
             isSearching = false
@@ -674,32 +730,54 @@ struct SearchView: View {
         }
 
         isSearching = true
-        Task {
-            try? await Task.sleep(nanoseconds: 350_000_000) // 350ms debounce
+        searchTask = Task {
+            do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
             guard clean == self.query.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
 
-            var fetched: [Song] = []
-            switch selectedSource {
+            let responses: [Result<[Song], Error>]
+            switch requestedSource {
             case 1:
-                fetched = (try? await YouTubeSource().search(query: clean)) ?? []
+                responses = [await fetchSearch(clean, youtube: true)]
             case 2:
-                fetched = (try? await JioSaavnSource().search(query: clean)) ?? []
+                responses = [await fetchSearch(clean, youtube: false)]
             default:
-                async let saavn = (try? JioSaavnSource().search(query: clean)) ?? []
-                async let yt = (try? YouTubeSource().search(query: clean)) ?? []
-                let (rSaavn, rYt) = await (saavn, yt)
-                fetched = TrackDeduplicator.deduplicate(rSaavn + rYt)
+                async let saavn = fetchSearch(clean, youtube: false)
+                async let youtube = fetchSearch(clean, youtube: true)
+                responses = await [saavn, youtube]
             }
 
-            self.results = fetched
+            guard !Task.isCancelled, requestedSource == selectedSource,
+                  clean == query.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
+            results = TrackDeduplicator.deduplicate(responses.flatMap { (try? $0.get()) ?? [] })
+            let errors = responses.compactMap { response -> Error? in
+                if case .failure(let error) = response { return error }
+                return nil
+            }
+            partialSearch = !errors.isEmpty && !results.isEmpty
+            if results.isEmpty && !errors.isEmpty {
+                searchError = errors.allSatisfy { ($0 as? URLError)?.code == .notConnectedToInternet }
+                    ? "You’re offline. Reconnect and try again."
+                    : "Search is incomplete. Try again or switch music services."
+            }
             self.isSearching = false
         }
     }
+
+    private func fetchSearch(_ query: String, youtube: Bool) async -> Result<[Song], Error> {
+        do {
+            if youtube { return .success(try await YouTubeSource().search(query: query)) }
+            return .success(try await JioSaavnSource().search(query: query))
+        } catch {
+            return .failure(error)
+        }
+    }
+
 }
 
 // MARK: - Song Card Component (1:1 Square Artwork)
 struct SongCardView: View {
     let song: Song
+    var albumTitle: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -733,7 +811,7 @@ struct SongCardView: View {
                         .frame(width: 34, height: 34)
                         .shadow(color: .black.opacity(0.4), radius: 4, y: 2)
 
-                    Image(systemName: "play.fill")
+                    Image(systemName: albumTitle == nil ? "play.fill" : "square.stack")
                         .font(.system(size: 14))
                         .foregroundColor(.white)
                         .offset(x: 1)
@@ -742,7 +820,7 @@ struct SongCardView: View {
             }
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(song.title)
+                Text(albumTitle ?? song.title)
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundColor(HawkTheme.textPrimary)
                     .lineLimit(1)
@@ -810,7 +888,7 @@ struct LibraryView: View {
                                     HStack(spacing: 14) {
                                         Image(systemName: sec.icon)
                                             .font(.system(size: 18, weight: .semibold))
-                                            .foregroundColor(sec.color)
+                                            .foregroundColor(HawkTheme.textPrimary)
                                             .frame(width: 28, height: 28)
 
                                         Text(sec.title)
@@ -825,6 +903,8 @@ struct LibraryView: View {
                                     }
                                     .padding(.horizontal, 20)
                                     .padding(.vertical, 12)
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                                    .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
 
@@ -865,7 +945,7 @@ struct LibraryView: View {
                             }
                         }
                     }
-                    .padding(.bottom, 110)
+                    .padding(.bottom, 16)
                 }
             }
             .navigationTitle("Library")

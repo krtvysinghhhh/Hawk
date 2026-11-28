@@ -27,9 +27,9 @@ public actor CarPlaySyncManager {
     /// Fetches user favorites formatted for CarPlay.
     public func fetchFavorites() async -> [CarPlayBrowsingItem] {
         let favorites = await PlaylistStore.shared.getFavorites()
-        return favorites.songs.map { song in
+        return favorites.songs.prefix(100).map { song in
             CarPlayBrowsingItem(
-                id: song.id,
+                id: song.queueEntryId.uuidString,
                 title: song.title,
                 subtitle: song.artist,
                 song: song,
@@ -41,7 +41,7 @@ public actor CarPlaySyncManager {
     /// Fetches all playlists formatted for CarPlay.
     public func fetchPlaylists() async -> [CarPlayBrowsingItem] {
         let playlists = await PlaylistStore.shared.getAllPlaylists()
-        return playlists.map { p in
+        return playlists.prefix(100).map { p in
             CarPlayBrowsingItem(
                 id: p.id,
                 title: p.title,
@@ -55,9 +55,9 @@ public actor CarPlaySyncManager {
     /// Fetches songs in a specific playlist.
     public func fetchSongs(forPlaylistId playlistId: String) async -> [CarPlayBrowsingItem] {
         guard let playlist = await PlaylistStore.shared.getPlaylist(id: playlistId) else { return [] }
-        return playlist.songs.map { song in
+        return playlist.songs.prefix(100).map { song in
             CarPlayBrowsingItem(
-                id: song.id,
+                id: song.queueEntryId.uuidString,
                 title: song.title,
                 subtitle: song.artist,
                 song: song,
@@ -69,9 +69,9 @@ public actor CarPlaySyncManager {
     /// Fetches songs from the active queue.
     public func fetchQueueItems() async -> [CarPlayBrowsingItem] {
         let queue = await QueueManager.shared.fullTimeline
-        return queue.map { song in
+        return queue.prefix(100).map { song in
             CarPlayBrowsingItem(
-                id: song.id,
+                id: song.queueEntryId.uuidString,
                 title: song.title,
                 subtitle: song.artist,
                 song: song,
@@ -83,14 +83,12 @@ public actor CarPlaySyncManager {
     /// Fetches library artists extracted from saved playlists and favorites.
     public func fetchArtists() async -> [CarPlayBrowsingItem] {
         var allSongs: [Song] = []
-        let favs = await PlaylistStore.shared.getFavorites().songs
-        allSongs.append(contentsOf: favs)
         for p in await PlaylistStore.shared.getAllPlaylists() {
             allSongs.append(contentsOf: p.songs)
         }
 
         var artistCounts: [String: Int] = [:]
-        for s in allSongs {
+        for s in TrackDeduplicator.deduplicate(allSongs) {
             let a = s.artist.trimmingCharacters(in: .whitespaces)
             if !a.isEmpty {
                 artistCounts[a, default: 0] += 1

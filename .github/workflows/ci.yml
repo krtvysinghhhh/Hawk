@@ -13,24 +13,19 @@ concurrency:
 jobs:
   verify:
     name: Build & Verify
-    runs-on: macos-15
+    runs-on: macos-26
 
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
-      - name: Select Xcode 16
+      - name: Report toolchain
         run: |
-          if [ -d "/Applications/Xcode_16.1.app" ]; then
-            sudo xcode-select -s /Applications/Xcode_16.1.app/Contents/Developer
-          elif [ -d "/Applications/Xcode_16.app" ]; then
-            sudo xcode-select -s /Applications/Xcode_16.app/Contents/Developer
-          fi
           xcodebuild -version
           swift --version
 
-      - name: Run Automated Test Harness (HawkVerify)
-        run: swift run HawkVerify
+      - name: Run Isolated Regression Tests
+        run: swift test
 
       - name: Install XcodeGen
         run: brew install xcodegen

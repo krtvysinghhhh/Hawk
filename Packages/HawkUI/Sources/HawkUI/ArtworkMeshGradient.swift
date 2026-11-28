@@ -3,6 +3,7 @@ import SwiftUI
 /// Animated kinetic mesh gradient background inspired by album artwork.
 public struct ArtworkMeshGradient: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var animate = false
 
     public init() {}
@@ -37,9 +38,13 @@ public struct ArtworkMeshGradient: View {
             }
             .ignoresSafeArea()
             .onAppear {
+                guard !reduceMotion else { return }
                 withAnimation(.easeInOut(duration: 8.0).repeatForever(autoreverses: true)) {
                     animate.toggle()
                 }
+            }
+            .onChange(of: reduceMotion) { _, reduced in
+                if reduced { animate = false }
             }
         }
     }

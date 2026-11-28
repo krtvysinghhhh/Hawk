@@ -12,6 +12,7 @@ public actor LyricsEngine {
     private var customOffsets: [String: TimeInterval] = [:]
     private var defaultOffset: TimeInterval = 0
     private var rateLimitUntil: Date?
+    private var inFlight: [String: Task<[LyricLine], Error>] = [:]
 
     private let userAgent = "HAWK/1.4.0 (https://github.com/krtvysinghhhh/Hawk)"
     private let negativeCacheTTL: TimeInterval = 600 // 10 minutes
@@ -29,10 +30,23 @@ public actor LyricsEngine {
 
     public init(httpClient: HawkHttpClient = .shared) {
         self.httpClient = httpClient
+        self.defaultOffset = UserDefaults.standard.double(forKey: "hawk_lyrics_offset_ms") / 1000
     }
 
     /// Fetches synchronized or plain lyrics for a song, utilizing LRCLIB open-access API with fallback search.
     public func fetchLyrics(for song: Song) async throws -> [LyricLine] {
+        let key = "\(song.canonicalKey)|\(song.id)|\(defaultOffset)|\(customOffsets[song.id] ?? 0)"
+        if let existing = inFlight[key] { return try await existing.value }
+        guard inFlight.count < 8 else { throw HawkError.lyricsUnavailable("Lyrics requests are busy; retry shortly") }
+        let task = Task { try await self.fetchLyricsUnshared(for: song) }
+        inFlight[key] = task
+        defer { inFlight.removeValue(forKey: key) }
+        return try await task.value
+    }
+
+    private func fetchLyricsUnshared(for song: Song) async throws -> [LyricLine] {
+        if memoryCache.count > 128 { memoryCache.removeAll(keepingCapacity: true) }
+        if negativeCache.count > 256 { negativeCache = negativeCache.filter { Date().timeIntervalSince($0.value) < negativeCacheTTL } }
         let cacheKey = song.canonicalKey
         let effectiveOffset = (customOffsets[song.id] ?? 0) + defaultOffset
 
@@ -83,6 +97,8 @@ public actor LyricsEngine {
         }
 
         // 7. Fallback bounded search query
+        try Task.checkCancellation()
+        if let backoff = rateLimitUntil, Date() < backoff { throw HawkError.lyricsUnavailable(song.title) }
         let searchQuery = "\(cleanedTitle) \(cleanedArtist)".trimmingCharacters(in: .whitespaces)
         if let searchLyrics = await trySearchFetch(query: searchQuery, duration: song.duration) {
             saveToDisk(key: cacheKey, lines: searchLyrics)
@@ -97,17 +113,17 @@ public actor LyricsEngine {
     }
 
     private func tryDirectFetch(title: String, artist: String, album: String?, duration: TimeInterval) async -> [LyricLine]? {
-        guard let encodedTitle = title.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
-              let encodedArtist = artist.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) else {
+        guard let encodedTitle = title.addingPercentEncoding(withAllowedCharacters: .hawkQueryValueAllowed),
+              let encodedArtist = artist.addingPercentEncoding(withAllowedCharacters: .hawkQueryValueAllowed) else {
             return nil
         }
 
         var urlString = "https://lrclib.net/api/get?track_name=\(encodedTitle)&artist_name=\(encodedArtist)"
-        if let alb = album, !alb.isEmpty, let encodedAlbum = alb.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+        if let alb = album, !alb.isEmpty, let encodedAlbum = alb.addingPercentEncoding(withAllowedCharacters: .hawkQueryValueAllowed) {
             urlString += "&album_name=\(encodedAlbum)"
         }
-        if duration > 0 {
-            urlString += "&duration=\(Int(duration))"
+        if duration.isFinite && duration > 0 {
+            urlString += "&duration=\(Int(min(duration, 315_576_000)))"
         }
 
         guard let url = URL(string: urlString) else { return nil }
@@ -128,7 +144,7 @@ public actor LyricsEngine {
     }
 
     private func trySearchFetch(query: String, duration: TimeInterval) async -> [LyricLine]? {
-        guard let encodedQuery = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+        guard let encodedQuery = query.addingPercentEncoding(withAllowedCharacters: .hawkQueryValueAllowed),
               let url = URL(string: "https://lrclib.net/api/search?q=\(encodedQuery)") else {
             return nil
         }

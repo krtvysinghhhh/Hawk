@@ -21,7 +21,8 @@ public actor HawkHttpClient {
         method: String = "GET",
         headers: [String: String] = [:],
         body: Data? = nil,
-        maxRetries: Int = 2
+        maxRetries: Int = 2,
+        maximumBytes: Int = 5 * 1024 * 1024
     ) async throws -> (Data, HTTPURLResponse) {
         var req = URLRequest(url: url)
         req.httpMethod = method
@@ -38,7 +39,18 @@ public actor HawkHttpClient {
         while true {
             attempt += 1
             do {
-                let (data, response) = try await session.data(for: req)
+                try Task.checkCancellation()
+                let (bytes, response) = try await session.bytes(for: req)
+                guard response.expectedContentLength <= Int64(maximumBytes) else {
+                    throw HawkError.networkError("Response exceeds the configured byte limit")
+                }
+                var data = Data()
+                for try await byte in bytes {
+                    guard data.count < maximumBytes else {
+                        throw HawkError.networkError("Response exceeds the configured byte limit")
+                    }
+                    data.append(byte)
+                }
                 guard let httpResponse = response as? HTTPURLResponse else {
                     throw HawkError.networkError("Invalid non-HTTP response")
                 }
@@ -53,6 +65,7 @@ public actor HawkHttpClient {
 
                 return (data, httpResponse)
             } catch {
+                if error is CancellationError || Task.isCancelled { throw CancellationError() }
                 if attempt <= maxRetries {
                     try await Task.sleep(nanoseconds: UInt64(currentDelay * 1_000_000_000))
                     currentDelay *= 2.0

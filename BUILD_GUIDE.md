@@ -1,45 +1,44 @@
-# HAWK — BUILD & COMPILATION GUIDE
+# Build HAWK
 
-**Document ID:** HAWK-BLD-001  
-**Project:** HAWK (Native iOS Music Application)  
+Use macOS with full Xcode, Swift 6 and the iPhoneOS SDK. The Build 7 prepublication checks used Xcode 27.2. Run commands from the repository root.
 
----
+## Run the tests
 
-## 1. Prerequisites
-
-- macOS 14.0+ running on Apple Silicon or Intel
-- Swift 6.0+ (Included in Xcode 16 or Command Line Tools)
-- Xcode 16+ (Mandatory for assembling the `.ipa` and simulator testing)
-
----
-
-## 2. Command Line Build Commands
-
-### Compiling Core Packages
-From the `HAWK/` root directory:
-
-```bash
-# Build all release libraries
-./Scripts/build.sh
+```sh
+swift test
 ```
 
-### Running Automated Verifications
-```bash
-# Run the 20-test automated verification suite
-./Scripts/verify.sh
+The seven XCTest targets run on the Mac. They cover core models and persistence, playback, networking, sources, lyrics, security and listening stats.
+
+## Build the iOS application
+
+Open `HAWK.xcodeproj`, select the HAWK scheme and choose an iOS simulator or connected device. The project is checked in. Run `xcodegen generate` after changing `project.yml`. For a device build, select your signing team. The checked-in signing configuration references the CarPlay entitlement. For personal testing without that capability, clear the target’s Code Signing Entitlements setting in your local build configuration.
+
+To produce an unsigned IPA for a personal signing service, run this from the repository root in a fresh build directory.
+
+```sh
+(
+  set -eu
+  output=$(mktemp -d "${TMPDIR:-/tmp}/HAWK-build.XXXXXX")
+  xcodebuild build -project HAWK.xcodeproj -scheme HAWK -configuration Release \
+    -destination 'generic/platform=iOS' -derivedDataPath "$output/DerivedData" \
+    CODE_SIGNING_ALLOWED=NO
+  mkdir "$output/Payload"
+  ditto "$output/DerivedData/Build/Products/Release-iphoneos/HAWK.app" "$output/Payload/HAWK.app"
+  cd "$output"
+  /usr/bin/zip -qry HAWK.ipa Payload
+  unzip -tq HAWK.ipa
+  shasum -a 256 HAWK.ipa
+  echo "$output/HAWK.ipa"
+)
 ```
 
-### Exporting Sideloadable IPA
-```bash
-# Builds and packages HAWK.ipa for AltStore Classic
-./Scripts/build_ipa.sh
+## Archive for App Store Connect
+
+With the appropriate team, distribution provisioning and CarPlay capability provisioned, run the following. The script creates a unique archive directory and prints its location. Validate the export in Xcode Organizer.
+
+```sh
+HAWK_DEVELOPMENT_TEAM=YOUR_TEAM_ID ./Scripts/build_ipa.sh
 ```
 
----
-
-## 3. Opening in Xcode
-
-1. Open `HAWK` in Xcode by double-clicking `Package.swift` or opening the folder in Xcode.
-2. Select target `HAWK` and choose your connected iPhone 12 or an iOS Simulator.
-3. In Signing & Capabilities, select your **Personal Team** (Free Apple ID account).
-4. Press `⌘B` to build or `⌘R` to run.
+[Install the published SideStore build](RELEASE_GUIDE.md) · [Build 7 verification and limitations](IPA_VERIFICATION_REPORT.md)

@@ -29,20 +29,25 @@ public actor KeychainStore {
             return
         }
 
-        let query: [String: Any] = [
+        let lookup: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: serviceName,
-            kSecAttrAccount as String: key,
+            kSecAttrAccount as String: key
+        ]
+        let attributes: [String: Any] = [
             kSecValueData as String: data,
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         ]
-
-        // Remove any pre-existing entry before inserting updated credentials
-        SecItemDelete(query as CFDictionary)
-        let status = SecItemAdd(query as CFDictionary, nil)
-
-        guard status == errSecSuccess else {
-            throw HawkError.keychainError("SecItemAdd failed for key '\(key)' with OSStatus: \(status)")
+        let updateStatus = SecItemUpdate(lookup as CFDictionary, attributes as CFDictionary)
+        if updateStatus == errSecItemNotFound {
+            var insertion = lookup
+            attributes.forEach { insertion[$0.key] = $0.value }
+            let addStatus = SecItemAdd(insertion as CFDictionary, nil)
+            guard addStatus == errSecSuccess else {
+                throw HawkError.keychainError("SecItemAdd failed for key '\(key)' with OSStatus: \(addStatus)")
+            }
+        } else if updateStatus != errSecSuccess {
+            throw HawkError.keychainError("SecItemUpdate failed for key '\(key)' with OSStatus: \(updateStatus)")
         }
     }
 

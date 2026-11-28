@@ -51,7 +51,9 @@ public struct NowPlayingView: View {
         ZStack {
             ArtworkMeshGradient()
 
-            VStack(spacing: 20) {
+            GeometryReader { geometry in
+            let artworkSize = max(0, min(320, geometry.size.width - 48, geometry.size.height - 355))
+            VStack(spacing: 8) {
                 // Dismiss Grabber & Header
                 HStack {
                     Button(action: onDismiss) {
@@ -110,7 +112,7 @@ public struct NowPlayingView: View {
                         onSeek: onSeek
                     )
                     .transition(.opacity.combined(with: .scale(scale: 0.95)))
-                } else {
+                } else if artworkSize >= 60 {
                     // Artwork Presentation with smooth spring crossfade
                     AsyncImage(url: song.artworkURL) { phase in
                         if let image = phase.image {
@@ -127,7 +129,7 @@ public struct NowPlayingView: View {
                     .id(song.id)
                     .transition(.opacity.combined(with: .scale(scale: 0.95)))
                     .animation(.spring(response: 0.45, dampingFraction: 0.8), value: song.id)
-                    .frame(width: 320, height: 320)
+                    .frame(width: artworkSize, height: artworkSize)
                     .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 22, style: .continuous)
@@ -185,6 +187,8 @@ public struct NowPlayingView: View {
                         }
                     )
                     .accentColor(HawkTheme.primaryAccent)
+                    .disabled(duration <= 0)
+                    .accessibilityLabel("Playback position")
 
                     HStack {
                         Text(Song.formatDuration(isScrubbing ? scrubTime : currentTime))
@@ -194,7 +198,7 @@ public struct NowPlayingView: View {
                         Spacer()
 
                         let rem = duration > 0 ? max(0, duration - (isScrubbing ? scrubTime : currentTime)) : 0
-                        Text(duration > 0 ? "-\(Song.formatDuration(rem))" : "--:--")
+                        Text(duration > 0 ? "-\(Song.formatDuration(rem))" : "")
                             .font(.system(size: 12, weight: .medium, design: .monospaced))
                             .foregroundColor(HawkTheme.textTertiary)
                     }
@@ -202,7 +206,7 @@ public struct NowPlayingView: View {
                 .padding(.horizontal, 28)
 
                 // Playback Transport Controls (Shuffle, Prev, Play/Pause, Next, Repeat)
-                HStack(spacing: 28) {
+                HStack(spacing: 8) {
                     Button {
                         coordinator.toggleShuffle()
                     } label: {
@@ -212,6 +216,8 @@ public struct NowPlayingView: View {
                     }
                     .hawkPressEffect()
                     .accessibilityLabel("Shuffle")
+                    .accessibilityValue(coordinator.isShuffleActive ? "On" : "Off")
+                    .frame(minWidth: 44, minHeight: 44)
 
                     Button(action: onPrevious) {
                         Image(systemName: "backward.fill")
@@ -220,6 +226,7 @@ public struct NowPlayingView: View {
                     }
                     .hawkPressEffect()
                     .accessibilityLabel("Previous Track")
+                    .frame(minWidth: 44, minHeight: 44)
 
                     Button(action: onPlayPause) {
                         ZStack {
@@ -251,6 +258,7 @@ public struct NowPlayingView: View {
                     }
                     .hawkPressEffect()
                     .accessibilityLabel("Next Track")
+                    .frame(minWidth: 44, minHeight: 44)
 
                     Button {
                         coordinator.toggleRepeat()
@@ -261,6 +269,8 @@ public struct NowPlayingView: View {
                     }
                     .hawkPressEffect()
                     .accessibilityLabel("Repeat")
+                    .accessibilityValue(coordinator.repeatMode.rawValue)
+                    .frame(minWidth: 44, minHeight: 44)
                 }
                 .padding(.vertical, 6)
 
@@ -288,7 +298,9 @@ public struct NowPlayingView: View {
                 .padding(.horizontal, 28)
                 .padding(.vertical, 12)
                 .hawkLiquidGlass(cornerRadius: 24, strokeOpacity: 0.16)
-                .padding(.bottom, 20)
+                .padding(.bottom, 6)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .offset(y: max(0, dragOffset))
@@ -349,6 +361,7 @@ struct AirPlayButton: View {
 
 /// Embedded synchronized lyrics panel with tap-to-seek, auto-scroll, word-level highlight, and re-center controls.
 struct LyricsContainerView: View {
+    @AppStorage("hawk_lyrics_offset_ms") private var globalOffset: Double = 0
     let song: Song
     let currentTime: TimeInterval
     let isPlaying: Bool
@@ -477,12 +490,13 @@ struct LyricsContainerView: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
-            .task(id: song.id) {
+            .task(id: "\(song.id)|\(globalOffset)") {
                 // Immediately flush previous track lyrics to prevent stale visual flashes
                 lyrics = []
                 isLoading = true
                 isUserScrolling = false
                 userScrollResetTask?.cancel()
+                await LyricsEngine.shared.setDefaultOffset(globalOffset / 1000)
                 let fetched = (try? await LyricsEngine.shared.fetchLyrics(for: song)) ?? []
                 if !Task.isCancelled {
                     lyrics = fetched

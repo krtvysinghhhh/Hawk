@@ -1,15 +1,17 @@
 import Foundation
 @preconcurrency import AVFoundation
 import MediaPlayer
+import ImageIO
 import HawkCore
 import HawkSources
 
 /// Primary native audio engine managing playback, dual-player crossfade, audio sessions, and lock screen controls.
 public actor HawkAudioEngine {
-    public static let shared = HawkAudioEngine()
+    public static let shared = HawkAudioEngine(installSystemIntegration: true)
 
-    private var playerA: AVPlayer
-    private var playerB: AVPlayer
+    private var playerA: AVQueuePlayer
+    private let resolver: SourceResolver
+    private var playerB: AVQueuePlayer
     private var isUsingPlayerA = true
 
     public private(set) var playbackState: PlaybackState = .idle
@@ -20,6 +22,7 @@ public actor HawkAudioEngine {
     public private(set) var activePlayRequestId: UInt64 = 0
 
     private var timeObserverToken: Any?
+    private weak var timeObserverPlayer: AVPlayer?
     private var endObserverToken: Any?
     private var stallObserverToken: Any?
     private var itemStatusObserver: NSKeyValueObservation?
@@ -27,6 +30,20 @@ public actor HawkAudioEngine {
     private var preloadTask: Task<Void, Never>?
     private var preloadedSongId: String?
     private var preloadedItem: AVPlayerItem?
+    private var wantsPlayback = false
+    private var resumeAfterInterruption = false
+    private var preparedEntryId: UUID?
+    private var transitionRequestedForItem: ObjectIdentifier?
+    private var gaplessNext: (song: Song, item: AVPlayerItem)?
+    private var queueItemObserver: NSKeyValueObservation?
+    private var gaplessAdvanceHandler: (@Sendable (Song) async -> Void)?
+
+    public func setGaplessAdvanceHandler(_ handler: @escaping @Sendable (Song) async -> Void) {
+        gaplessAdvanceHandler = handler
+    }
+    public var hasPreparedCurrentItem: Bool {
+        activePlayer.currentItem != nil && preparedEntryId == playbackState.currentSong?.queueEntryId
+    }
 
     public var onTrackFinished: (@Sendable () async -> Void)?
     public var onNextRequested: (@Sendable () async -> Void)?
@@ -44,19 +61,23 @@ public actor HawkAudioEngine {
         self.onPreviousRequested = onPrevious
     }
 
-    public init() {
-        self.playerA = AVPlayer()
-        self.playerB = AVPlayer()
+    public init(installSystemIntegration: Bool = false, resolver: SourceResolver = .shared) {
+        self.resolver = resolver
+        self.playerA = AVQueuePlayer()
+        self.playerB = AVQueuePlayer()
         // Low-latency startup: start playing as soon as initial packets arrive
         self.playerA.automaticallyWaitsToMinimizeStalling = false
         self.playerB.automaticallyWaitsToMinimizeStalling = false
 
         if UserDefaults.standard.object(forKey: "hawk_crossfade_duration") != nil {
-            self.crossfadeDuration = UserDefaults.standard.double(forKey: "hawk_crossfade_duration")
+            let saved = UserDefaults.standard.double(forKey: "hawk_crossfade_duration")
+            self.crossfadeDuration = saved.isFinite ? max(0, min(12, saved)) : 0
         }
 
-        setupAudioSession()
-        setupRemoteCommands()
+        if installSystemIntegration {
+            setupAudioSession()
+            setupRemoteCommands()
+        }
     }
 
     /// User's preferred audio quality ceiling loaded from persisted settings.
@@ -78,20 +99,32 @@ public actor HawkAudioEngine {
 
     // MARK: - Playback Control
     public func play(song: Song, isAutoAdvance: Bool = false) async throws {
+        #if os(iOS)
+        try AVAudioSession.sharedInstance().setActive(true)
+        #endif
+        await MainActor.run { _ = EqualizerManager.shared }
         activePlayRequestId &+= 1
         let thisRequestId = activePlayRequestId
+        wantsPlayback = true
+        cancelScheduledGapless()
+        crossfadeTask?.cancel()
+        if !isAutoAdvance {
+            playerA.pause()
+            playerB.pause()
+            standbyPlayer.replaceCurrentItem(with: nil)
+        }
         playbackState = .loading(song)
 
         do {
             let playerItem: AVPlayerItem
-            if preloadedSongId == song.id, let cached = preloadedItem {
+            if preloadedSongId == song.queueEntryId.uuidString, let cached = preloadedItem {
                 playerItem = cached
                 preloadedSongId = nil
                 preloadedItem = nil
             } else {
-                let stream = try await SourceResolver.shared.resolve(song: song, qualityCeiling: preferredQuality)
+                let stream = try await resolver.resolve(song: song, qualityCeiling: preferredQuality)
                 // If a newer play() superseded this one while resolving, abort early
-                guard thisRequestId == self.activePlayRequestId else {
+                guard thisRequestId == self.activePlayRequestId, self.wantsPlayback else {
                     return
                 }
                 playerItem = AVPlayerItem(url: stream.url)
@@ -99,7 +132,12 @@ public actor HawkAudioEngine {
                 playerItem.preferredForwardBufferDuration = 5.0
             }
 
-            guard thisRequestId == self.activePlayRequestId else {
+            try Task.checkCancellation()
+            if let audioTrack = try await playerItem.asset.loadTracks(withMediaType: .audio).first {
+                let mix = try EqualizerAudioTap.makeMix(for: audioTrack)
+                await MainActor.run { playerItem.audioMix = mix }
+            }
+            guard thisRequestId == self.activePlayRequestId, wantsPlayback else {
                 return
             }
 
@@ -117,6 +155,8 @@ public actor HawkAudioEngine {
                 playbackState = .buffering(song)
             }
             observeItemEnd(item: playerItem)
+            transitionRequestedForItem = nil
+            preparedEntryId = song.queueEntryId
 
             // Trigger background predictive preload for the next queued track
             Task { [weak self] in
@@ -144,18 +184,72 @@ public actor HawkAudioEngine {
         preloadTask = Task { [weak self] in
             guard let self = self else { return }
             let ceiling = await self.preferredQuality
-            guard let stream = try? await SourceResolver.shared.resolve(song: nextSong, qualityCeiling: ceiling) else { return }
+            guard let stream = try? await self.resolver.resolve(song: nextSong, qualityCeiling: ceiling) else { return }
             if Task.isCancelled { return }
             let item = AVPlayerItem(url: stream.url)
             _ = try? await item.asset.load(.isPlayable)
             guard !Task.isCancelled else { return }
-            await self.setPreloadedItem(songId: nextSong.id, item: item)
+            if let track = try? await item.asset.loadTracks(withMediaType: .audio).first,
+               let mix = try? EqualizerAudioTap.makeMix(for: track) {
+                await MainActor.run { item.audioMix = mix }
+            }
+            guard !Task.isCancelled else { return }
+            await self.setPreloadedItem(song: nextSong, item: item)
         }
     }
 
-    private func setPreloadedItem(songId: String, item: AVPlayerItem) {
-        self.preloadedSongId = songId
+    private func setPreloadedItem(song: Song, item: AVPlayerItem) {
+        self.preloadedSongId = song.queueEntryId.uuidString
         self.preloadedItem = item
+        let gapless = UserDefaults.standard.object(forKey: "hawk_gapless_enabled") == nil || UserDefaults.standard.bool(forKey: "hawk_gapless_enabled")
+        guard gapless, crossfadeDuration == 0, wantsPlayback,
+              let current = activePlayer.currentItem,
+              let player = activePlayer as? AVQueuePlayer,
+              player.canInsert(item, after: current) else { return }
+        gaplessNext = (song, item)
+        queueItemObserver?.invalidate()
+        queueItemObserver = player.observe(\.currentItem, options: [.new]) { [weak self] _, _ in
+            Task { await self?.handleScheduledGaplessAdvance() }
+        }
+        player.insert(item, after: current)
+    }
+
+    private func cancelScheduledGapless() {
+        queueItemObserver?.invalidate()
+        queueItemObserver = nil
+        if let pending = gaplessNext, activePlayer.currentItem !== pending.item,
+           let player = activePlayer as? AVQueuePlayer { player.remove(pending.item) }
+        gaplessNext = nil
+    }
+
+    public func queueDidChange() async {
+        cancelScheduledGapless()
+        preloadedSongId = nil
+        preloadedItem = nil
+        await triggerPredictivePreload()
+    }
+
+    private func handleScheduledGaplessAdvance() async {
+        guard wantsPlayback, let next = gaplessNext, activePlayer.currentItem === next.item else { return }
+        gaplessNext = nil
+        queueItemObserver?.invalidate()
+        queueItemObserver = nil
+        preloadedSongId = nil
+        preloadedItem = nil
+        let queued = await QueueManager.shared.next(isAutoAdvance: true)
+        guard queued?.queueEntryId == next.song.queueEntryId else {
+            pause()
+            playbackState = .failed(next.song, .playbackFailed("Queue changed during a scheduled transition"))
+            return
+        }
+        activePlayRequestId &+= 1
+        preparedEntryId = next.song.queueEntryId
+        playbackState = .playing(next.song)
+        setupItemObservers(for: next.item, song: next.song, requestId: activePlayRequestId)
+        observeItemEnd(item: next.item)
+        updateNowPlaying(song: next.song)
+        if let handler = gaplessAdvanceHandler { await handler(next.song) }
+        await triggerPredictivePreload()
     }
 
     private func setupItemObservers(for item: AVPlayerItem, song: Song, requestId: UInt64) {
@@ -198,12 +292,9 @@ public actor HawkAudioEngine {
     }
 
     private func handleItemReady(song: Song, item: AVPlayerItem, requestId: UInt64) {
-        guard requestId == activePlayRequestId else { return }
-        if activePlayer.rate > 0 {
-            playbackState = .playing(song)
-        } else {
-            playbackState = .ready(song)
-        }
+        guard requestId == activePlayRequestId, activePlayer.currentItem === item else { return }
+        synchronizePlaybackState(song: song)
+        installEarlyTransitionObserver(for: item, requestId: requestId)
         updateNowPlaying(song: song)
     }
 
@@ -213,9 +304,63 @@ public actor HawkAudioEngine {
     }
 
     private func handlePlaybackStalled(song: Song) {
-        if case .playing = playbackState {
+        if wantsPlayback {
             playbackState = .buffering(song)
         }
+    }
+
+    /// Reconciles UI state with AVPlayer's actual state. Called by the UI poller
+    /// as well as item callbacks so a stalled stream can return to `.playing`.
+    public func refreshPlaybackState() {
+        if case .failed = playbackState { return }
+        if case .ended = playbackState { return }
+        guard let song = playbackState.currentSong else { return }
+        synchronizePlaybackState(song: song)
+    }
+
+    private func synchronizePlaybackState(song: Song) {
+        guard wantsPlayback else {
+            playbackState = activePlayer.currentItem == nil ? .ready(song) : .paused(song)
+            return
+        }
+        switch activePlayer.timeControlStatus {
+        case .playing: playbackState = .playing(song)
+        case .waitingToPlayAtSpecifiedRate: playbackState = .buffering(song)
+        case .paused:
+            playbackState = activePlayer.currentItem?.status == .readyToPlay ? .ready(song) : .buffering(song)
+        @unknown default: playbackState = .buffering(song)
+        }
+    }
+
+    private func installEarlyTransitionObserver(for item: AVPlayerItem, requestId: UInt64) {
+        if let token = timeObserverToken, let player = timeObserverPlayer {
+            player.removeTimeObserver(token)
+        }
+        timeObserverToken = nil
+        timeObserverPlayer = nil
+        guard crossfadeDuration > 0,
+              item.duration.isValid,
+              !item.duration.isIndefinite,
+              item.duration.seconds.isFinite,
+              item.duration.seconds > crossfadeDuration + 0.25 else { return }
+        let player = activePlayer
+        let boundary = CMTime(seconds: item.duration.seconds - crossfadeDuration, preferredTimescale: 600)
+        timeObserverPlayer = player
+        timeObserverToken = player.addBoundaryTimeObserver(forTimes: [NSValue(time: boundary)], queue: .main) { [weak self] in
+            Task { [weak self] in
+                guard let self, await self.activePlayRequestId == requestId else { return }
+                await self.handleEarlyTransition(forItem: item)
+            }
+        }
+    }
+
+    private func handleEarlyTransition(forItem item: AVPlayerItem) async {
+        guard activePlayer.currentItem === item, wantsPlayback,
+              transitionRequestedForItem != ObjectIdentifier(item),
+              await QueueManager.shared.peekNext() != nil,
+              let onTrackFinished else { return }
+        transitionRequestedForItem = ObjectIdentifier(item)
+        await onTrackFinished()
     }
 
     private func observeItemEnd(item: AVPlayerItem) {
@@ -235,6 +380,8 @@ public actor HawkAudioEngine {
     }
 
     public func handleTrackEnded(forItem item: AVPlayerItem? = nil) async {
+        if gaplessNext != nil { return }
+        if let item, transitionRequestedForItem == ObjectIdentifier(item) { return }
         if let item = item, activePlayer.currentItem !== item {
             return
         }
@@ -247,7 +394,16 @@ public actor HawkAudioEngine {
     }
 
     public func pause() {
-        activePlayer.pause()
+        resumeAfterInterruption = false
+        activePlayRequestId &+= 1
+        wantsPlayback = false
+        preloadTask?.cancel()
+        cancelScheduledGapless()
+        crossfadeTask?.cancel()
+        playerA.pause()
+        playerB.pause()
+        playerA.volume = 1
+        playerB.volume = 1
         if let song = playbackState.currentSong {
             playbackState = .paused(song)
             updateNowPlayingPlaybackRate(0.0)
@@ -255,15 +411,29 @@ public actor HawkAudioEngine {
     }
 
     public func resume() {
+        guard hasPreparedCurrentItem, let item = activePlayer.currentItem else { return }
+        #if os(iOS)
+        do { try AVAudioSession.sharedInstance().setActive(true) }
+        catch {
+            playbackState = .failed(playbackState.currentSong, .playbackFailed(error.localizedDescription))
+            return
+        }
+        #endif
+        wantsPlayback = true
+        if let song = playbackState.currentSong {
+            setupItemObservers(for: item, song: song, requestId: activePlayRequestId)
+        }
+        Task { await self.triggerPredictivePreload() }
         activePlayer.play()
         activePlayer.rate = playbackSpeed
         if let song = playbackState.currentSong {
-            playbackState = .playing(song)
+            synchronizePlaybackState(song: song)
             updateNowPlayingPlaybackRate(Double(playbackSpeed))
         }
     }
 
     public func seek(to seconds: TimeInterval) {
+        guard seconds.isFinite else { return }
         if let song = playbackState.currentSong {
             playbackState = .seeking(song, seconds)
         }
@@ -286,27 +456,30 @@ public actor HawkAudioEngine {
     }
 
     public func setCrossfadeDuration(_ duration: TimeInterval) {
+        guard duration.isFinite else { return }
         self.crossfadeDuration = max(0, min(12.0, duration))
         UserDefaults.standard.set(self.crossfadeDuration, forKey: "hawk_crossfade_duration")
     }
 
     public func setPlaybackSpeed(_ speed: Float) {
+        guard speed.isFinite, speed >= 0.5, speed <= 2 else { return }
         self.playbackSpeed = speed
         if activePlayer.rate > 0 {
             activePlayer.rate = speed
         }
+        updateNowPlayingPlaybackRate(Double(activePlayer.rate))
     }
 
     public func currentTime() -> TimeInterval {
         let secs = activePlayer.currentTime().seconds
-        return (secs.isNaN || secs < 0) ? 0 : secs
+        return (!secs.isFinite || secs < 0) ? 0 : secs
     }
 
     public func currentDuration() -> TimeInterval {
         if let item = activePlayer.currentItem,
            item.duration.isValid && !item.duration.isIndefinite {
             let secs = item.duration.seconds
-            if !secs.isNaN && secs > 0 {
+            if secs.isFinite && secs > 0 {
                 return secs
             }
         }
@@ -335,7 +508,7 @@ public actor HawkAudioEngine {
 
         crossfadeTask = Task {
             for step in 0...steps {
-                if Task.isCancelled { break }
+                guard !Task.isCancelled, requestId == self.activePlayRequestId, self.wantsPlayback else { return }
                 let progress = Double(step) / Double(steps)
                 let gainOut = Float(cos(progress * .pi / 2.0))
                 let gainIn = Float(sin(progress * .pi / 2.0))
@@ -356,8 +529,7 @@ public actor HawkAudioEngine {
         #if os(iOS)
         do {
             let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .default, options: [.allowAirPlay, .allowBluetooth, .allowBluetoothA2DP])
-            try session.setActive(true)
+            try session.setCategory(.playback, mode: .default, options: [.allowAirPlay, .allowBluetoothA2DP])
 
             NotificationCenter.default.addObserver(
                 forName: AVAudioSession.interruptionNotification,
@@ -386,6 +558,9 @@ public actor HawkAudioEngine {
                     }
                 }
             }
+            NotificationCenter.default.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { _ in
+                Task { await HawkAudioEngine.shared.recoverMediaServices() }
+            }
         } catch {
             print("Failed to configure AVAudioSession: \(error)")
         }
@@ -393,16 +568,37 @@ public actor HawkAudioEngine {
     }
 
     #if os(iOS)
+    private func recoverMediaServices() async {
+        let song = playbackState.currentSong
+        let position = currentTime()
+        let shouldResume = wantsPlayback
+        pause()
+        playerA = AVQueuePlayer()
+        playerB = AVQueuePlayer()
+        isUsingPlayerA = true
+        preparedEntryId = nil
+        guard let song else { return }
+        if shouldResume {
+            do {
+                try await play(song: song)
+                seek(to: position)
+            } catch { playbackState = .failed(song, .playbackFailed(error.localizedDescription)) }
+        } else { playbackState = .ready(song) }
+    }
+
     public func handleInterruption(typeValue: UInt, optionsValue: UInt?) {
         guard let type = AVAudioSession.InterruptionType(rawValue: typeValue) else { return }
 
         switch type {
         case .began:
+            let wasPlaying = wantsPlayback
             pause()
+            resumeAfterInterruption = wasPlaying
         case .ended:
             if let optionsValue {
                 let options = AVAudioSession.InterruptionOptions(rawValue: optionsValue)
-                if options.contains(.shouldResume) {
+                if options.contains(.shouldResume), resumeAfterInterruption {
+                    resumeAfterInterruption = false
                     resume()
                 }
             }
@@ -494,15 +690,19 @@ public actor HawkAudioEngine {
         }
         info[MPMediaItemPropertyPlaybackDuration] = song.duration
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = currentTime()
-        info[MPNowPlayingInfoPropertyPlaybackRate] = Double(playbackSpeed)
+        info[MPNowPlayingInfoPropertyPlaybackRate] = Double(activePlayer.rate)
 
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
 
         #if canImport(UIKit)
         if let artworkURL = song.artworkURL {
+            let requestId = activePlayRequestId
             Task {
-                if let (data, _) = try? await URLSession.shared.data(from: artworkURL),
-                   let image = UIImage(data: data) {
+                if let data = try? await Self.loadBoundedArtwork(artworkURL),
+                   requestId == activePlayRequestId,
+                   let source = CGImageSourceCreateWithData(data as CFData, nil),
+                   let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 512] as CFDictionary) {
+                    let image = UIImage(cgImage: thumbnail)
                     var currentInfo = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
                     let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
                     currentInfo[MPMediaItemPropertyArtwork] = artwork
@@ -517,6 +717,18 @@ public actor HawkAudioEngine {
         var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = currentTime()
         info[MPNowPlayingInfoPropertyPlaybackRate] = rate
+        info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = Double(playbackSpeed)
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    private static func loadBoundedArtwork(_ url: URL) async throws -> Data {
+        let (bytes, response) = try await URLSession.shared.bytes(from: url)
+        guard response.expectedContentLength <= 5 * 1024 * 1024 else { throw HawkError.networkError("Artwork too large") }
+        var data = Data()
+        for try await byte in bytes {
+            guard data.count < 5 * 1024 * 1024 else { throw HawkError.networkError("Artwork too large") }
+            data.append(byte)
+        }
+        return data
     }
 }

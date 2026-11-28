@@ -27,6 +27,42 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
 
     private let keychain = KeychainStore.shared
     private let httpClient = HawkHttpClient.shared
+    private var webAuthenticationSession: ASWebAuthenticationSession?
+    private var accountGeneration: UInt64 = 0
+    private var authenticationContinuation: CheckedContinuation<Void, Error>?
+    private var authenticationDeadline: Task<Void, Never>?
+    private var tokenExchangeTask: Task<Void, Never>?
+
+    private struct Credentials: Codable {
+        let email: String
+        let accessToken: String
+        let refreshToken: String?
+        let expiry: TimeInterval
+    }
+
+    private func readCredentials() async throws -> Credentials? {
+        let generation = accountGeneration
+        if let data = try await keychain.read(key: "google_credentials_v1") {
+            return try JSONDecoder().decode(Credentials.self, from: data)
+        }
+        guard let email = try await keychain.readString(key: "google_account_email"),
+              let token = try await keychain.readString(key: "google_access_token") else { return nil }
+        let refresh = try await keychain.readString(key: "google_refresh_token")
+        let expiry = Double(try await keychain.readString(key: "google_token_expiry") ?? "0") ?? 0
+        let migrated = Credentials(email: email, accessToken: token, refreshToken: refresh, expiry: expiry)
+        guard generation == accountGeneration else { throw CancellationError() }
+        try await keychain.save(key: "google_credentials_v1", data: JSONEncoder().encode(migrated))
+        return migrated
+    }
+
+    private func finishAuthentication(_ result: Result<Void, Error>) {
+        let continuation = authenticationContinuation
+        authenticationContinuation = nil
+        authenticationDeadline?.cancel()
+        authenticationDeadline = nil
+        webAuthenticationSession = nil
+        continuation?.resume(with: result)
+    }
 
     // Google OAuth 2.0 configuration
     private let scopes = [
@@ -225,8 +261,11 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
     private func loadPersistedState() {
         Task { [weak self] in
             guard let self = self else { return }
-            let email = try? await self.keychain.readString(key: "google_account_email")
-            let token = try? await self.keychain.readString(key: "google_access_token")
+            let generation = self.accountGeneration
+            let credentials = try? await self.readCredentials()
+            guard generation == self.accountGeneration else { return }
+            let email = credentials?.email
+            let token = credentials?.accessToken
 
             if let email = email, let token = token, !token.isEmpty {
                 self.accountEmail = email
@@ -258,12 +297,15 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
     // MARK: - OAuth 2.0 Callback Validation (Public for Testing)
     /// Validates an incoming OAuth 2.0 callback URL against state, redirect scheme, path, and error conditions.
     public static func validateOAuthCallback(url: URL, expectedState: String, allowedScheme: String? = nil) throws -> String {
+        guard url.user == nil, url.password == nil, url.port == nil, url.fragment == nil, !expectedState.isEmpty else {
+            throw HawkError.authRequired("Invalid OAuth callback identity")
+        }
         guard let scheme = url.scheme?.lowercased() else {
             throw HawkError.authRequired("OAuth callback missing URL scheme")
         }
 
         if let expected = allowedScheme?.lowercased() {
-            guard scheme == expected || scheme == "com.hawk.music" else {
+            guard scheme == expected else {
                 throw HawkError.authRequired("Invalid OAuth callback URL scheme: '\(scheme)'. Expected: '\(expected)'.")
             }
         } else {
@@ -274,13 +316,21 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
             }
         }
 
+        guard url.host == nil || url.host?.isEmpty == true else {
+            throw HawkError.authRequired("Invalid OAuth callback authority")
+        }
         let path = url.path
-        if !path.isEmpty && path != "/oauth2callback" && path != "/" {
+        if path != "/oauth2callback" {
             throw HawkError.authRequired("Invalid OAuth callback URL path: '\(path)'. Expected '/oauth2callback'")
         }
 
         let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
         let queryItems = components?.queryItems ?? []
+        for name in ["state", "code", "error"] {
+            guard queryItems.filter({ $0.name == name }).count <= 1 else {
+                throw HawkError.authRequired("Duplicate OAuth callback parameter: \(name)")
+            }
+        }
 
         // Check for error parameters (e.g. invalid_client, access_denied, redirect_uri_mismatch)
         if let err = queryItems.first(where: { $0.name == "error" })?.value {
@@ -308,6 +358,7 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
 
     // MARK: - Authentication
     public func startGoogleSignIn() async throws {
+        guard authenticationContinuation == nil else { throw HawkError.authRequired("Sign-in is already in progress") }
         guard case .ready(let activeClientId, let activeReversedScheme, let activeRedirectUri) = configurationState else {
             switch configurationState {
             case .notConfigured:
@@ -324,10 +375,10 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
         }
 
         // Prepare PKCE code verifier and challenge (RFC 7636)
-        let verifier = Self.generateCodeVerifier()
+        let verifier = try Self.generateCodeVerifier()
         let challenge = Self.generateCodeChallenge(from: verifier)
         // Cryptographic state parameter to prevent CSRF / session fixation
-        let stateToken = Self.generateStateToken()
+        let stateToken = try Self.generateStateToken()
 
         var components = URLComponents(string: "https://accounts.google.com/o/oauth2/v2/auth")!
         components.queryItems = [
@@ -345,7 +396,9 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
             throw HawkError.networkError("Invalid Google authorization URL")
         }
 
-        return try await withCheckedThrowingContinuation { continuation in
+        return try await withTaskCancellationHandler {
+          try await withCheckedThrowingContinuation { continuation in
+            self.authenticationContinuation = continuation
             let session = ASWebAuthenticationSession(
                 url: authURL,
                 callbackURLScheme: activeReversedScheme
@@ -355,19 +408,20 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
                     return
                 }
 
+                self.webAuthenticationSession = nil
                 if let error = error {
                     let nsError = error as NSError
                     if nsError.domain == ASWebAuthenticationSessionErrorDomain &&
                         nsError.code == ASWebAuthenticationSessionError.canceledLogin.rawValue {
-                        continuation.resume(throwing: HawkError.authRequired("Google sign-in was cancelled by the user."))
+                        self.finishAuthentication(.failure(HawkError.authRequired("Google sign-in was cancelled by the user.")))
                     } else {
-                        continuation.resume(throwing: HawkError.authRequired(error.localizedDescription))
+                        self.finishAuthentication(.failure(HawkError.authRequired(error.localizedDescription)))
                     }
                     return
                 }
 
                 guard let callbackURL = callbackURL else {
-                    continuation.resume(throwing: HawkError.authRequired("Callback URL missing"))
+                    self.finishAuthentication(.failure(HawkError.authRequired("Callback URL missing")))
                     return
                 }
 
@@ -377,7 +431,7 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
                         expectedState: stateToken,
                         allowedScheme: activeReversedScheme
                     )
-                    Task {
+                    self.tokenExchangeTask = Task {
                         do {
                             try await self.exchangeCodeForTokens(
                                 code: code,
@@ -385,19 +439,37 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
                                 clientId: activeClientId,
                                 redirectUri: activeRedirectUri
                             )
-                            continuation.resume()
+                            self.finishAuthentication(.success(()))
                         } catch {
-                            continuation.resume(throwing: error)
+                            self.finishAuthentication(.failure(error))
                         }
                     }
                 } catch {
-                    continuation.resume(throwing: error)
+                    self.finishAuthentication(.failure(error))
                 }
             }
 
             session.presentationContextProvider = self
             session.prefersEphemeralWebBrowserSession = false
-            session.start()
+            self.webAuthenticationSession = session
+            guard session.start() else {
+                self.webAuthenticationSession = nil
+                self.finishAuthentication(.failure(HawkError.authRequired("Unable to start the system authentication session")))
+                return
+            }
+            self.authenticationDeadline = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(180)) } catch { return }
+                self?.webAuthenticationSession?.cancel()
+                self?.tokenExchangeTask?.cancel()
+                self?.finishAuthentication(.failure(HawkError.authRequired("Sign-in timed out. Please try again.")))
+            }
+          }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.webAuthenticationSession?.cancel()
+                self?.tokenExchangeTask?.cancel()
+                self?.finishAuthentication(.failure(CancellationError()))
+            }
         }
     }
 
@@ -408,13 +480,12 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
         refreshToken: String? = nil,
         expiresIn: TimeInterval = 3600
     ) async throws {
-        try await keychain.saveString(key: "google_account_email", value: email)
-        try await keychain.saveString(key: "google_access_token", value: accessToken)
-        if let refresh = refreshToken {
-            try await keychain.saveString(key: "google_refresh_token", value: refresh)
-        }
+        accountGeneration &+= 1
+        let generation = accountGeneration
         let expiryTimestamp = Date().addingTimeInterval(expiresIn).timeIntervalSince1970
-        try await keychain.saveString(key: "google_token_expiry", value: String(expiryTimestamp))
+        let credentials = Credentials(email: email, accessToken: accessToken, refreshToken: refreshToken, expiry: expiryTimestamp)
+        try await keychain.save(key: "google_credentials_v1", data: JSONEncoder().encode(credentials))
+        guard generation == accountGeneration else { throw CancellationError() }
 
         self.accountEmail = email
         self.isConnected = true
@@ -422,28 +493,35 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
     }
 
     public func disconnect() async {
-        try? await keychain.delete(key: "google_account_email")
-        try? await keychain.delete(key: "google_access_token")
-        try? await keychain.delete(key: "google_refresh_token")
-        try? await keychain.delete(key: "google_token_expiry")
-        try? await keychain.delete(key: "yt_cookie")
+        accountGeneration &+= 1
+        tokenExchangeTask?.cancel()
+        webAuthenticationSession?.cancel()
+        finishAuthentication(.failure(CancellationError()))
+        webAuthenticationSession = nil
+        var deletionErrors: [String] = []
+        for key in ["google_credentials_v1", "google_account_email", "google_access_token", "google_refresh_token", "google_token_expiry", "yt_cookie"] {
+            do { try await keychain.delete(key: key) }
+            catch { deletionErrors.append(error.localizedDescription) }
+        }
 
         self.accountEmail = nil
         self.isConnected = false
+        self.isSyncing = false
         self.lastSyncDate = nil
         self.syncedPlaylistsCount = 0
         self.syncedSongsCount = 0
-        self.syncStatusMessage = nil
+        self.syncStatusMessage = deletionErrors.isEmpty ? nil : "Disconnected, but credential cleanup reported: \(deletionErrors.joined(separator: "; "))"
     }
 
     /// Validates access token and transparently refreshes it via refresh_token if expired.
     public func getValidAccessToken() async throws -> String {
-        guard let token = try? await keychain.readString(key: "google_access_token"), !token.isEmpty else {
+        let generation = accountGeneration
+        guard let credentials = try await readCredentials(), !credentials.accessToken.isEmpty else {
             throw HawkError.authRequired("Not connected to Google")
         }
 
-        let expiryStr = (try? await keychain.readString(key: "google_token_expiry")) ?? "0"
-        let expiryTimestamp = Double(expiryStr) ?? 0
+        let token = credentials.accessToken
+        let expiryTimestamp = credentials.expiry
         let now = Date().timeIntervalSince1970
 
         // If token has at least 60 seconds of validity remaining, return it
@@ -452,7 +530,7 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
         }
 
         // Token is expired or expiring imminently -> refresh
-        guard let refreshToken = try? await keychain.readString(key: "google_refresh_token"), !refreshToken.isEmpty else {
+        guard let refreshToken = credentials.refreshToken, !refreshToken.isEmpty else {
             if expiryTimestamp > now {
                 return token
             }
@@ -477,10 +555,11 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
             "grant_type": "refresh_token"
         ]
 
-        let bodyString = bodyParams.map { "\($0.key)=\($0.value.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "")" }.joined(separator: "&")
+        let bodyString = Self.formEncoded(bodyParams)
         request.httpBody = bodyString.data(using: .utf8)
 
         let (data, response) = try await URLSession.shared.data(for: request)
+        guard generation == accountGeneration else { throw CancellationError() }
         guard let httpResponse = response as? HTTPURLResponse else {
             throw HawkError.networkError("Token refresh server returned invalid response")
         }
@@ -506,8 +585,9 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
 
         let expiresIn = json["expires_in"] as? Double ?? 3600
         let newExpiry = Date().addingTimeInterval(expiresIn).timeIntervalSince1970
-        try await keychain.saveString(key: "google_access_token", value: newAccessToken)
-        try await keychain.saveString(key: "google_token_expiry", value: String(newExpiry))
+        let refreshed = Credentials(email: credentials.email, accessToken: newAccessToken, refreshToken: json["refresh_token"] as? String ?? credentials.refreshToken, expiry: newExpiry)
+        try await keychain.save(key: "google_credentials_v1", data: JSONEncoder().encode(refreshed))
+        guard generation == accountGeneration else { throw CancellationError() }
 
         return newAccessToken
     }
@@ -518,6 +598,7 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
         clientId: String? = nil,
         redirectUri: String? = nil
     ) async throws {
+        let generation = accountGeneration
         guard let tokenURL = URL(string: "https://oauth2.googleapis.com/token") else {
             throw HawkError.networkError("Invalid token URL")
         }
@@ -539,7 +620,7 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
             "code_verifier": verifier
         ]
 
-        let bodyString = bodyParams.map { "\($0.key)=\($0.value.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "")" }.joined(separator: "&")
+        let bodyString = Self.formEncoded(bodyParams)
         request.httpBody = bodyString.data(using: .utf8)
 
         let (data, response) = try await URLSession.shared.data(for: request)
@@ -564,7 +645,8 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
         let refreshToken = json["refresh_token"] as? String
         let expiresIn = json["expires_in"] as? Double ?? 3600
         let email = (try? await fetchGoogleUserEmail(accessToken: accessToken)) ?? "Google User"
-
+        try Task.checkCancellation()
+        guard generation == accountGeneration else { throw CancellationError() }
         try await connectWithToken(email: email, accessToken: accessToken, refreshToken: refreshToken, expiresIn: expiresIn)
 
         if isAutoSyncEnabled {
@@ -588,11 +670,13 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
 
     // MARK: - YouTube Music Library Synchronisation (Music-Only Scope & Robust Pagination)
     public func syncNow() async {
+        guard !isSyncing else { return }
         guard isConnected else {
             syncStatusMessage = "Not connected to Google"
             return
         }
 
+        let generation = accountGeneration
         isSyncing = true
         syncStatusMessage = "Syncing YouTube Music library..."
 
@@ -612,27 +696,25 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
             var totalSyncedSongs = 0
 
             for p in playlists {
-                let tracks: [Song]
-                do {
-                    tracks = try await fetchPlaylistMusicTracks(playlistId: p.id, accessToken: token)
-                } catch {
-                    // Soft error handling: preserve sync if an individual playlist fails
-                    continue
-                }
+                guard generation == accountGeneration, isConnected else { throw CancellationError() }
+                let tracks = try await fetchPlaylistMusicTracks(playlistId: p.id, accessToken: token)
+                guard generation == accountGeneration, isConnected else { throw CancellationError() }
                 guard !tracks.isEmpty else { continue }
 
                 // Check existing playlists to avoid duplication and preserve local user additions
+                let stableId = "google.youtube.playlist.\(p.id)"
                 let existing = await PlaylistStore.shared.getAllPlaylists()
-                if let match = existing.first(where: { $0.title == p.title }) {
-                    var merged = match.songs
-                    for t in tracks {
-                        if !merged.contains(where: { $0.canonicalKey == t.canonicalKey || $0.id == t.id }) {
-                            merged.append(t)
-                        }
-                    }
-                    _ = await PlaylistStore.shared.createPlaylist(title: match.title, initialSongs: merged)
-                } else {
-                    _ = await PlaylistStore.shared.createPlaylist(title: p.title, initialSongs: tracks)
+                let match = existing.first(where: { $0.id == stableId })
+                    ?? existing.first(where: { $0.title == p.title && $0.title.hasPrefix("YT Music: ") })
+                var merged = match?.songs ?? []
+                for track in tracks where !merged.contains(where: { $0.canonicalKey == track.canonicalKey || $0.id == track.id }) {
+                    merged.append(track)
+                }
+                let synced = Playlist(id: stableId, title: p.title, songs: merged, dateCreated: match?.dateCreated ?? Date())
+                guard generation == accountGeneration, isConnected else { throw CancellationError() }
+                try await PlaylistStore.shared.importPlaylist(synced)
+                if let legacy = match, legacy.id != stableId {
+                    try await PlaylistStore.shared.deletePlaylist(id: legacy.id)
                 }
                 totalSyncedPlaylists += 1
                 totalSyncedSongs += tracks.count
@@ -641,7 +723,8 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
             // 2. Fetch Liked Music Tracks (Strict Category: Music)
             let likedTracks = try await fetchLikedMusic(accessToken: token)
             for track in likedTracks {
-                _ = await PlaylistStore.shared.addSong(to: Playlist.favoritesId, song: track)
+                guard generation == accountGeneration, isConnected else { throw CancellationError() }
+                try await PlaylistStore.shared.addSong(to: Playlist.favoritesId, song: track)
                 totalSyncedSongs += 1
             }
 
@@ -662,7 +745,7 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
         var playlists: [(id: String, title: String)] = []
         var nextPageToken: String? = nil
         var pageCount = 0
-        let maxPages = 5 // Fetch up to 250 playlists
+        let maxPages = 100 // explicit safety ceiling; truncation is an error
 
         repeat {
             pageCount += 1
@@ -670,13 +753,13 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
             if let token = nextPageToken {
                 urlString += "&pageToken=\(token)"
             }
-            guard let url = URL(string: urlString) else { break }
+            guard let url = URL(string: urlString) else { throw HawkError.networkError("Invalid Google playlists page URL") }
 
             var req = URLRequest(url: url)
             req.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
 
             let (data, resp) = try await URLSession.shared.data(for: req)
-            guard let http = resp as? HTTPURLResponse else { break }
+            guard let http = resp as? HTTPURLResponse else { throw HawkError.networkError("Invalid Google playlists response") }
 
             if http.statusCode == 403 {
                 let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
@@ -686,13 +769,13 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
                    reason == "quotaExceeded" || reason == "rateLimitExceeded" {
                     throw HawkError.networkError("YouTube API daily quota exceeded (10,000 units/day). Sync will resume after quota resets.")
                 }
-                break
+                throw HawkError.invalidResponse(http.statusCode)
             }
 
             guard (200...299).contains(http.statusCode),
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let items = json["items"] as? [[String: Any]] else {
-                break
+                throw HawkError.invalidResponse(http.statusCode)
             }
 
             for item in items {
@@ -705,6 +788,8 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
             nextPageToken = json["nextPageToken"] as? String
         } while nextPageToken != nil && pageCount < maxPages
 
+        if nextPageToken != nil { throw HawkError.networkError("Google playlists exceeded the safe pagination ceiling") }
+
         return playlists
     }
 
@@ -712,7 +797,7 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
         var songs: [Song] = []
         var nextPageToken: String? = nil
         var pageCount = 0
-        let maxPages = 5 // Fetch up to 250 tracks per playlist
+        let maxPages = 100
 
         repeat {
             pageCount += 1
@@ -720,13 +805,13 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
             if let token = nextPageToken {
                 urlString += "&pageToken=\(token)"
             }
-            guard let url = URL(string: urlString) else { break }
+            guard let url = URL(string: urlString) else { throw HawkError.networkError("Invalid Google playlist-items page URL") }
 
             var req = URLRequest(url: url)
             req.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
 
             let (data, resp) = try await URLSession.shared.data(for: req)
-            guard let http = resp as? HTTPURLResponse else { break }
+            guard let http = resp as? HTTPURLResponse else { throw HawkError.networkError("Invalid Google playlist-items response") }
 
             if http.statusCode == 403 {
                 let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
@@ -736,13 +821,13 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
                    reason == "quotaExceeded" || reason == "rateLimitExceeded" {
                     throw HawkError.networkError("YouTube API daily quota exceeded (10,000 units/day). Sync will resume after quota resets.")
                 }
-                break
+                throw HawkError.invalidResponse(http.statusCode)
             }
 
             guard (200...299).contains(http.statusCode),
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let items = json["items"] as? [[String: Any]] else {
-                break
+                throw HawkError.invalidResponse(http.statusCode)
             }
 
             for item in items {
@@ -787,6 +872,8 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
             nextPageToken = json["nextPageToken"] as? String
         } while nextPageToken != nil && pageCount < maxPages
 
+        if nextPageToken != nil { throw HawkError.networkError("Google playlist exceeded the safe pagination ceiling") }
+
         return songs
     }
 
@@ -794,7 +881,7 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
         var songs: [Song] = []
         var nextPageToken: String? = nil
         var pageCount = 0
-        let maxPages = 5 // Fetch up to 250 liked songs
+        let maxPages = 100
 
         repeat {
             pageCount += 1
@@ -802,13 +889,13 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
             if let token = nextPageToken {
                 urlString += "&pageToken=\(token)"
             }
-            guard let url = URL(string: urlString) else { break }
+            guard let url = URL(string: urlString) else { throw HawkError.networkError("Invalid Google liked-music page URL") }
 
             var req = URLRequest(url: url)
             req.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
 
             let (data, resp) = try await URLSession.shared.data(for: req)
-            guard let http = resp as? HTTPURLResponse else { break }
+            guard let http = resp as? HTTPURLResponse else { throw HawkError.networkError("Invalid Google liked-music response") }
 
             if http.statusCode == 403 {
                 let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
@@ -818,13 +905,13 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
                    reason == "quotaExceeded" || reason == "rateLimitExceeded" {
                     throw HawkError.networkError("YouTube API daily quota exceeded (10,000 units/day). Sync will resume after quota resets.")
                 }
-                break
+                throw HawkError.invalidResponse(http.statusCode)
             }
 
             guard (200...299).contains(http.statusCode),
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let items = json["items"] as? [[String: Any]] else {
-                break
+                throw HawkError.invalidResponse(http.statusCode)
             }
 
             for item in items {
@@ -867,13 +954,18 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
             nextPageToken = json["nextPageToken"] as? String
         } while nextPageToken != nil && pageCount < maxPages
 
+        if nextPageToken != nil { throw HawkError.networkError("Google liked music exceeded the safe pagination ceiling") }
+
         return songs
     }
 
     // MARK: - PKCE Cryptography Helpers (RFC 7636)
-    public static func generateCodeVerifier() -> String {
+    public static func generateCodeVerifier() throws -> String {
         var bytes = [UInt8](repeating: 0, count: 32)
-        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        guard status == errSecSuccess else {
+            throw HawkError.authRequired("Secure random generation failed (OSStatus \(status))")
+        }
         return Data(bytes).base64EncodedString()
             .replacingOccurrences(of: "+", with: "-")
             .replacingOccurrences(of: "/", with: "_")
@@ -889,7 +981,17 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
             .replacingOccurrences(of: "=", with: "")
     }
 
-    public static func generateStateToken() -> String {
-        generateCodeVerifier()
+    public static func generateStateToken() throws -> String {
+        try generateCodeVerifier()
+    }
+
+    private static func formEncoded(_ parameters: [String: String]) -> String {
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        return parameters.sorted(by: { $0.key < $1.key }).map {
+            let key = $0.key.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
+            let value = $0.value.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
+            return "\(key)=\(value)"
+        }.joined(separator: "&")
     }
 }

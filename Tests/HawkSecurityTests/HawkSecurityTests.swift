@@ -23,7 +23,7 @@ final class HawkSecurityTests: XCTestCase {
     }
 
     func testKeychainStore() async throws {
-        let store = KeychainStore(serviceName: "com.hawk.test.auth")
+        let store = KeychainStore(serviceName: "com.hawk.test.auth", inMemoryOnly: true)
         let key = "test_auth_cookie"
         let value = "SID=123; HSID=456; SSID=789;"
 
@@ -32,7 +32,7 @@ final class HawkSecurityTests: XCTestCase {
 
         XCTAssertEqual(retrieved, value)
 
-        await store.delete(key: key)
+        try await store.delete(key: key)
         let afterDelete = try await store.readString(key: key)
         XCTAssertNil(afterDelete)
     }

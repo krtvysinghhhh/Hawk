@@ -8,7 +8,7 @@ public final class YouTubeSource: MusicSourceProvider, @unchecked Sendable {
     public let sourceId = "youtube"
     public let displayName = "YouTube Music"
     public let capabilities: Set<SourceCapability> = [
-        .search, .streamResolution, .albumDetail, .artistDetail
+        .search, .streamResolution
     ]
 
     private let httpClient: HawkHttpClient
@@ -61,6 +61,17 @@ public final class YouTubeSource: MusicSourceProvider, @unchecked Sendable {
 
     // MARK: - Stream Resolution
     public func resolveStream(song: Song, qualityCeiling: AudioQuality = .high) async throws -> SourceStream {
+        if song.sourceId != sourceId, song.providerIdentifiers[sourceId] == nil {
+            let matches = try await search(query: "\(song.title) \(song.artist)")
+            let ranked = matches.map { candidate in
+                (candidate, TrackMatcher.matchScore(titleA: song.title, artistA: song.artist, durationA: song.duration,
+                                                    titleB: candidate.title, artistB: candidate.artist, durationB: candidate.duration))
+            }.sorted { $0.1 > $1.1 }
+            guard let match = ranked.first, match.1 >= TrackMatcher.confidenceThreshold else {
+                throw HawkError.streamNotFound(song.title)
+            }
+            return try await resolveStream(song: match.0, qualityCeiling: qualityCeiling)
+        }
         guard let url = URL(string: "https://www.youtube.com/youtubei/v1/player") else {
             throw HawkError.networkError("Invalid YouTube Player URL")
         }
@@ -75,7 +86,7 @@ public final class YouTubeSource: MusicSourceProvider, @unchecked Sendable {
                     "gl": "US"
                 ]
             ],
-            "videoId": song.id,
+            "videoId": song.providerIdentifiers[sourceId] ?? song.id,
             "playbackContext": [
                 "contentPlaybackContext": [
                     "html5Preference": "HTML5_PREF_WANTS"
@@ -114,7 +125,7 @@ public final class YouTubeSource: MusicSourceProvider, @unchecked Sendable {
         // Filter and pick highest bitrate audio format conforming to quality ceiling
         let audioFormats = adaptiveFormats.filter { format in
             guard let mimeType = format["mimeType"] as? String else { return false }
-            return mimeType.hasPrefix("audio/")
+            return mimeType.hasPrefix("audio/mp4") && mimeType.contains("mp4a")
         }
 
         let sorted = audioFormats.sorted { f1, f2 in
@@ -137,18 +148,6 @@ public final class YouTubeSource: MusicSourceProvider, @unchecked Sendable {
                     sourceId: sourceId
                 )
             }
-        }
-
-        // Fallback to first available format
-        if let first = sorted.first,
-           let urlString = first["url"] as? String,
-           let streamURL = URL(string: urlString) {
-            return SourceStream(
-                url: streamURL,
-                quality: .standard,
-                mimeType: first["mimeType"] as? String ?? "audio/mp4",
-                sourceId: sourceId
-            )
         }
 
         throw HawkError.streamNotFound(song.id)
@@ -216,22 +215,41 @@ public final class YouTubeSource: MusicSourceProvider, @unchecked Sendable {
             title = titleText
         }
 
-        // Column 1: Artist & Duration
-        var artist = "Unknown Artist"
-        var duration: TimeInterval = 0
-        if flexColumns.count > 1 {
-            let col1 = flexColumns[1]
-            if let textRenderer1 = col1["musicResponsiveListItemFlexColumnRenderer"] as? [String: Any],
-               let text = textRenderer1["text"] as? [String: Any],
-               let runs = text["runs"] as? [[String: Any]] {
-                if let artistRun = runs.first, let artistText = artistRun["text"] as? String {
-                    artist = artistText
-                }
-                if let lastRun = runs.last, let durStr = lastRun["text"] as? String {
-                    duration = parseDuration(durStr)
-                }
-            }
+        let metadata = flexColumns.dropFirst().flatMap { column -> [[String: Any]] in
+            let renderer = column["musicResponsiveListItemFlexColumnRenderer"] as? [String: Any]
+            let text = renderer?["text"] as? [String: Any]
+            return text?["runs"] as? [[String: Any]] ?? []
         }
+        func pageType(_ run: [String: Any]) -> String? {
+            let endpoint = run["navigationEndpoint"] as? [String: Any]
+            let browse = endpoint?["browseEndpoint"] as? [String: Any]
+            let context = browse?["browseEndpointContextSupportedConfigs"] as? [String: Any]
+            let config = context?["browseEndpointContextMusicConfig"] as? [String: Any]
+            return config?["pageType"] as? String
+        }
+        let artistNames = metadata.filter {
+            ["MUSIC_PAGE_TYPE_ARTIST", "MUSIC_PAGE_TYPE_USER_CHANNEL"].contains(pageType($0) ?? "")
+        }.compactMap { $0["text"] as? String }
+        let fallbackArtist = metadata.compactMap { $0["text"] as? String }.first {
+            let value = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+            let typeLabels = ["song", "video", "album", "artist", "playlist", "single", "ep"]
+            return !value.isEmpty && value != "•" && !typeLabels.contains(value.lowercased())
+                && parseDuration(value) == 0
+        }
+        let artist = artistNames.isEmpty ? (fallbackArtist ?? "Unknown Artist") : artistNames.joined(separator: ", ")
+        let album = metadata.first { pageType($0) == "MUSIC_PAGE_TYPE_ALBUM" }
+        let albumEndpoint = album?["navigationEndpoint"] as? [String: Any]
+        let albumBrowse = albumEndpoint?["browseEndpoint"] as? [String: Any]
+        let fixedColumns = renderer["fixedColumns"] as? [[String: Any]] ?? []
+        let fixedDurations = fixedColumns.flatMap { column -> [String] in
+            let cell = column["musicResponsiveListItemFixedColumnRenderer"] as? [String: Any]
+            let text = cell?["text"] as? [String: Any]
+            let runs = text?["runs"] as? [[String: Any]] ?? []
+            return runs.compactMap { $0["text"] as? String }
+        }
+        let duration = (fixedDurations + metadata.compactMap { $0["text"] as? String })
+            .lazy.map(parseDuration).first { $0 > 0 } ?? 0
+        let isVideo = metadata.contains { ($0["text"] as? String)?.lowercased() == "video" }
 
         // Artwork
         var artworkURL: URL?
@@ -248,19 +266,26 @@ public final class YouTubeSource: MusicSourceProvider, @unchecked Sendable {
             id: videoId,
             title: title,
             artist: artist,
+            albumTitle: album?["text"] as? String,
+            albumId: albumBrowse?["browseId"] as? String,
             duration: duration,
             artworkURL: artworkURL,
+            isVideo: isVideo,
             sourceId: sourceId,
             providerIdentifiers: [sourceId: videoId]
         )
     }
 
     private func parseDuration(_ text: String) -> TimeInterval {
-        let parts = text.components(separatedBy: ":").compactMap { Double($0) }
+        let fields = text.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: ":")
+        let parts = fields.compactMap(Int.init)
+        guard fields.count == parts.count, (2...3).contains(parts.count),
+              parts[0] >= 0, parts[0] < 10_000,
+              parts.dropFirst().allSatisfy({ (0..<60).contains($0) }) else { return 0 }
         if parts.count == 2 {
-            return parts[0] * 60 + parts[1]
+            return TimeInterval(parts[0] * 60 + parts[1])
         } else if parts.count == 3 {
-            return parts[0] * 3600 + parts[1] * 60 + parts[2]
+            return TimeInterval(parts[0] * 3600 + parts[1] * 60 + parts[2])
         }
         return 0
     }

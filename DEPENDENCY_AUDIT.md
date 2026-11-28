@@ -1,5 +1,7 @@
 # PROJECT HAWK — DEPENDENCY AUDIT
 
+> Validation update, 27 November 2026: historical implementation and test claims in this document are superseded by [REMEDIATION_STATUS.md](REMEDIATION_STATUS.md) and [AUDIT_REPORT.md](AUDIT_REPORT.md). Package tests and compilation do not establish signed-distribution, live-account, physical-device, or CarPlay readiness.
+
 **Document ID:** HAWK-DOC-M1-003  
 **Project:** HAWK (Native iOS Music Application)  
 **Reference Codebase:** BitChord Android Client (`app/build.gradle.kts`, `build.gradle.kts`)  

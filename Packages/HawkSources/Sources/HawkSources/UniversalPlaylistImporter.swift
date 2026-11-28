@@ -3,14 +3,15 @@ import HawkCore
 import Darwin
 
 public struct ImportedTrackItem: Sendable, Identifiable {
-    public var id: String { "\(title)_\(artist)_\(duration)" }
+    public let id: Int
     public let title: String
     public let artist: String
     public let duration: TimeInterval
     public let matchedSong: Song?
     public let matchConfidence: Double
 
-    public init(title: String, artist: String, duration: TimeInterval = 0, matchedSong: Song? = nil, matchConfidence: Double = 0) {
+    public init(id: Int, title: String, artist: String, duration: TimeInterval = 0, matchedSong: Song? = nil, matchConfidence: Double = 0) {
+        self.id = id
         self.title = title
         self.artist = artist
         self.duration = duration
@@ -21,10 +22,15 @@ public struct ImportedTrackItem: Sendable, Identifiable {
 
 public struct PlaylistImportResult: Sendable {
     public let playlistTitle: String
-    public let totalTracks: Int
-    public let matchedTracks: [Song]
-    public let ambiguousTracks: [ImportedTrackItem]
-    public let missingTracks: [ImportedTrackItem]
+    public let orderedTracks: [ImportedTrackItem]
+    public init(playlistTitle: String, orderedTracks: [ImportedTrackItem]) {
+        self.playlistTitle = playlistTitle
+        self.orderedTracks = orderedTracks
+    }
+    public var totalTracks: Int { orderedTracks.count }
+    public var matchedTracks: [Song] { orderedTracks.filter { $0.matchConfidence >= TrackMatcher.confidenceThreshold }.compactMap(\.matchedSong) }
+    public var ambiguousTracks: [ImportedTrackItem] { orderedTracks.filter { $0.matchedSong != nil && $0.matchConfidence >= 0.40 && $0.matchConfidence < TrackMatcher.confidenceThreshold } }
+    public var missingTracks: [ImportedTrackItem] { orderedTracks.filter { $0.matchedSong == nil || $0.matchConfidence < 0.40 } }
 
     public var successRate: Double {
         guard totalTracks > 0 else { return 0 }
@@ -88,14 +94,18 @@ public enum UniversalPlaylistImporter {
     public static func exportToM3U8(playlist: Playlist) -> String {
         var lines: [String] = ["#EXTM3U", "#PLAYLIST:\(playlist.title)"]
         for song in playlist.songs {
-            let dur = Int(song.duration)
+            let dur = song.duration.isFinite && song.duration > 0 ? Int(min(song.duration, 315_576_000)) : -1
             lines.append("#EXTINF:\(dur),\(song.artist) - \(song.title)")
             if let local = song.localFileURL {
                 lines.append(local.path)
-            } else if let uri = song.mediaUri {
+            } else if let uri = song.mediaUri,
+                      let url = URL(string: uri),
+                      ["https", "http"].contains(url.scheme?.lowercased() ?? "") {
                 lines.append(uri)
             } else {
-                lines.append("hawk://track/\(song.id)")
+                // M3U has no portable locator for provider catalog IDs. Keep the
+                // entry explicit instead of leaking encrypted/internal URLs.
+                lines.append("#HAWK-CATALOG-ID:\(song.id)")
             }
         }
         return lines.joined(separator: "\n")
@@ -141,7 +151,7 @@ public enum UniversalPlaylistImporter {
             } else if line.hasPrefix("#EXTINF:") {
                 let meta = line.replacingOccurrences(of: "#EXTINF:", with: "")
                 let parts = meta.components(separatedBy: ",")
-                if let durStr = parts.first, let sec = Double(durStr) {
+                if let durStr = parts.first, let sec = Double(durStr), sec.isFinite {
                     pendingDuration = max(0, sec)
                 }
                 if parts.count > 1 {
@@ -155,8 +165,7 @@ public enum UniversalPlaylistImporter {
                     }
                 }
             } else if !line.hasPrefix("#") {
-                let sanitizedPath = line.replacingOccurrences(of: "../", with: "")
-                if !sanitizedPath.isEmpty {
+                if !line.isEmpty {
                     tracks.append((title: pendingTitle, artist: pendingArtist, duration: pendingDuration))
                 }
                 pendingDuration = 0
@@ -170,6 +179,7 @@ public enum UniversalPlaylistImporter {
 
     // MARK: - JSON Import
     public static func parseJSON(data: Data) throws -> Playlist {
+        guard data.count <= maxPayloadBytes else { throw HawkError.decodeError("Playlist exceeds 5 MB") }
         if let playlist = try? JSONDecoder().decode(Playlist.self, from: data) {
             return playlist
         }
@@ -221,6 +231,12 @@ public enum UniversalPlaylistImporter {
         var bytes = [UInt8](repeating: 0, count: 16)
         var temp = addr
         memcpy(&bytes, &temp, 16)
+        // Only ordinary global unicast is permitted. This also rejects IPv4
+        // compatible/translation forms and scoped or unallocated destinations.
+        if bytes[0] & 0xE0 != 0x20 { return true }
+        // 6to4 and Teredo/special-purpose ranges can encapsulate private IPv4.
+        if bytes[0] == 0x20 && bytes[1] == 0x02 { return true }
+        if bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] <= 1 { return true }
 
         // Loopback ::1
         var isLoopback = true
@@ -347,28 +363,11 @@ public enum UniversalPlaylistImporter {
             return (meta.title, trackList)
         }
 
-        guard let url = URL(string: trimmed), isSafeRemoteURL(url) else {
+        guard let url = URL(string: trimmed), url.scheme?.lowercased() == "https" else {
             throw HawkError.networkError("Invalid or restricted remote playlist URL. Only public HTTP/HTTPS playlists are supported.")
         }
 
-        var request = URLRequest(url: url)
-        request.timeoutInterval = maxTimeoutInterval
-
-        // Use custom URLSession with SafeRedirectSessionDelegate to validate redirects and prevent loops
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = maxTimeoutInterval
-        config.timeoutIntervalForResource = maxTimeoutInterval
-        let delegate = SafeRedirectSessionDelegate()
-        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
-
-        let (data, response) = try await session.data(for: request)
-        guard let httpResponse = response as? HTTPURLResponse, (200...299).contains(httpResponse.statusCode) else {
-            throw HawkError.networkError("Unable to fetch playlist from URL: server returned HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)")
-        }
-
-        guard data.count <= maxPayloadBytes else {
-            throw HawkError.networkError("Remote playlist file exceeds maximum size limit (5MB)")
-        }
+        let data = try await PinnedPlaylistFetcher.fetch(url)
 
         if let stringContent = String(data: data, encoding: .utf8) {
             if isHLSManifest(content: stringContent) {
@@ -393,13 +392,12 @@ public enum UniversalPlaylistImporter {
         playlistTitle: String,
         resolver: SourceResolver = .shared
     ) async -> PlaylistImportResult {
-        var matched: [Song] = []
-        var ambiguous: [ImportedTrackItem] = []
-        var missing: [ImportedTrackItem] = []
+        var ordered: [ImportedTrackItem] = []
 
         let saavn = JioSaavnSource()
 
-        for t in tracks {
+        for (index, t) in tracks.prefix(10_000).enumerated() {
+            if Task.isCancelled { break }
             let query = "\(t.title) \(t.artist)".trimmingCharacters(in: .whitespaces)
             let results = (try? await saavn.search(query: query)) ?? []
 
@@ -422,20 +420,17 @@ public enum UniversalPlaylistImporter {
             }
 
             if highestScore >= TrackMatcher.confidenceThreshold, let winner = bestMatch {
-                matched.append(winner)
+                ordered.append(ImportedTrackItem(id: index, title: t.title, artist: t.artist, duration: t.duration, matchedSong: winner, matchConfidence: highestScore))
             } else if highestScore >= 0.40, let winner = bestMatch {
-                ambiguous.append(ImportedTrackItem(title: t.title, artist: t.artist, duration: t.duration, matchedSong: winner, matchConfidence: highestScore))
+                ordered.append(ImportedTrackItem(id: index, title: t.title, artist: t.artist, duration: t.duration, matchedSong: winner, matchConfidence: highestScore))
             } else {
-                missing.append(ImportedTrackItem(title: t.title, artist: t.artist, duration: t.duration))
+                ordered.append(ImportedTrackItem(id: index, title: t.title, artist: t.artist, duration: t.duration))
             }
         }
 
         return PlaylistImportResult(
             playlistTitle: playlistTitle,
-            totalTracks: tracks.count,
-            matchedTracks: matched,
-            ambiguousTracks: ambiguous,
-            missingTracks: missing
+            orderedTracks: ordered
         )
     }
 }

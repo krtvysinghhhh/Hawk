@@ -8,10 +8,7 @@ import Foundation
 // 2. Resources/hawk-logo.png (1024x1024 full-bleed in-app master logo)
 // 3. Resources/hawk-glyph.png (1024x1024 transparent alpha ivory glyph, optically centered)
 
-let logoCandidates = [
-    "/Users/krtvysingh/.gemini/antigravity/brain/2ee00cb9-3cf8-4f20-af3f-1d4bf529bbd2/.user_uploaded/media_1793727244551_9419d16a.jpg",
-    "Resources/hawk-logo.png"
-]
+let logoCandidates = Array(CommandLine.arguments.dropFirst()) + ["Resources/hawk-logo.png"]
 
 var sourceURL: URL?
 for candidate in logoCandidates {

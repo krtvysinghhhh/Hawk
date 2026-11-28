@@ -6,9 +6,9 @@ import HawkNetworking
 /// Native JioSaavn provider delivering high-bitrate (320 kbps) AAC streams.
 public final class JioSaavnSource: MusicSourceProvider, @unchecked Sendable {
     public let sourceId = "jiosaavn"
-    public let displayName = "JioSaavn Lossless/High"
+    public let displayName = "JioSaavn"
     public let capabilities: Set<SourceCapability> = [
-        .search, .streamResolution, .highResolutionAudio
+        .search, .streamResolution
     ]
 
     private let httpClient: HawkHttpClient
@@ -19,7 +19,7 @@ public final class JioSaavnSource: MusicSourceProvider, @unchecked Sendable {
 
     // MARK: - Search
     public func search(query: String, filter: SearchFilter = .all) async throws -> [Song] {
-        guard let encodedQuery = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+        guard let encodedQuery = query.addingPercentEncoding(withAllowedCharacters: .hawkQueryValueAllowed),
               let url = URL(string: "https://www.jiosaavn.com/api.php?__call=search.getResults&_format=json&_marker=0&api_version=4&ctx=android&n=20&p=1&q=\(encodedQuery)") else {
             return []
         }
@@ -43,13 +43,18 @@ public final class JioSaavnSource: MusicSourceProvider, @unchecked Sendable {
 
         // Search lookup fallback by title + artist
         let query = "\(song.title) \(song.artist)".trimmingCharacters(in: .whitespaces)
-        if let encodedQuery = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+        if let encodedQuery = query.addingPercentEncoding(withAllowedCharacters: .hawkQueryValueAllowed),
            let searchUrl = URL(string: "https://www.jiosaavn.com/api.php?__call=search.getResults&_format=json&_marker=0&api_version=4&ctx=android&n=5&p=1&q=\(encodedQuery)") {
             if let (data, response) = try? await httpClient.request(url: searchUrl),
                (200...299).contains(response.statusCode),
                let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                let results = json["results"] as? [[String: Any]],
-               let first = results.first,
+               let first = results.first(where: { candidate in
+                   guard let data = try? JSONSerialization.data(withJSONObject: ["results": [candidate]]),
+                         let track = self.parseSearchResults(from: data).first else { return false }
+                   return TrackMatcher.matchScore(titleA: song.title, artistA: song.artist, durationA: song.duration,
+                                                  titleB: track.title, artistB: track.artist, durationB: track.duration) >= TrackMatcher.confidenceThreshold
+               }),
                let moreInfo = first["more_info"] as? [String: Any],
                let encUrl = moreInfo["encrypted_media_url"] as? String {
                 let has320 = (moreInfo["320kbps"] as? String) == "true"
@@ -66,17 +71,15 @@ public final class JioSaavnSource: MusicSourceProvider, @unchecked Sendable {
         do {
             let decryptedBase = try CryptoUtils.decryptJioSaavnUrl(encryptedUrl: encMediaUrl, desKey: "38346591")
             let streamUrlString: String
-            if has320 && qualityCeiling.maxKbps >= 320 {
-                streamUrlString = decryptedBase
-                    .replacingOccurrences(of: "_96.mp4", with: "_320.mp4")
-                    .replacingOccurrences(of: "_160.mp4", with: "_320.mp4")
-            } else {
-                streamUrlString = decryptedBase
-            }
+            let target = has320 && qualityCeiling.maxKbps >= 320 ? "_320.mp4" : (qualityCeiling == .low ? "_96.mp4" : "_160.mp4")
+            streamUrlString = decryptedBase
+                .replacingOccurrences(of: "_320.mp4", with: target)
+                .replacingOccurrences(of: "_160.mp4", with: target)
+                .replacingOccurrences(of: "_96.mp4", with: target)
             guard let finalURL = URL(string: streamUrlString) else { return nil }
             return SourceStream(
                 url: finalURL,
-                quality: (has320 && qualityCeiling.maxKbps >= 320) ? .high : .standard,
+                quality: (has320 && qualityCeiling.maxKbps >= 320) ? .high : (qualityCeiling == .low ? .low : .standard),
                 mimeType: "audio/mp4",
                 sourceId: sourceId
             )

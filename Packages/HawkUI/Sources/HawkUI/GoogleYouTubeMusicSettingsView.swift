@@ -48,19 +48,14 @@ public struct GoogleYouTubeMusicSettingsView: View {
                         }
                         .padding(.vertical, 4)
 
-                        if let lastSync = syncManager.lastSyncDate {
-                            HStack {
-                                Text("Last Synced")
-                                Spacer()
-                                Text(lastSync.formatted(date: .abbreviated, time: .shortened))
-                                    .foregroundColor(HawkTheme.textSecondary)
-                            }
-                        }
+                        LabeledContent("Last Synced",
+                                       value: syncManager.lastSyncDate?.formatted(date: .abbreviated, time: .shortened) ?? "Never")
 
                         Button(role: .destructive) {
                             showDisconnectAlert = true
                         } label: {
                             Label("Disconnect Google Account", systemImage: "rectangle.portrait.and.arrow.right")
+                                .foregroundStyle(Color.red)
                         }
                     } else {
                         VStack(alignment: .leading, spacing: 14) {
@@ -266,7 +261,7 @@ public struct GoogleYouTubeMusicSettingsView: View {
                 }
 
                 // MARK: 3. API Capabilities & Technical Limitations
-                Section(header: Text("API Capabilities & Limitations").foregroundColor(HawkTheme.textSecondary)) {
+                Section(header: Text("What Sync Imports").foregroundColor(HawkTheme.textSecondary)) {
                     VStack(alignment: .leading, spacing: 10) {
                         Label("Supported via YouTube Data API v3", systemImage: "checkmark.circle.fill")
                             .font(.system(size: 13, weight: .semibold))

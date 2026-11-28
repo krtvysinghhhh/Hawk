@@ -192,7 +192,7 @@ public enum MusicClassificationService {
                 }
             }
             if !lowerArtist.isEmpty && lowerArtist != "unknown artist" {
-                reasons.append("Short musical track from identified artist (\(Int(duration))s)")
+                reasons.append("Short musical track from identified artist (\(Song.formatDuration(duration)))")
                 return MusicClassificationResult(classification: .officialMusic, confidence: 0.75, reasons: reasons)
             }
             reasons.append("Short duration under 30s with unverified musical metadata; preserved as metadata")
@@ -205,10 +205,10 @@ public enum MusicClassificationService {
                                lowerTitle.contains("greatest hits") || lowerTitle.contains("discography") ||
                                lowerTitle.contains("compilation")
             if isAlbumOrMix {
-                reasons.append("Long-duration album compilation (\(Int(duration))s)")
+                reasons.append("Long-duration album compilation (\(Song.formatDuration(duration)))")
                 return MusicClassificationResult(classification: .officialMusic, confidence: 0.88, reasons: reasons)
             }
-            reasons.append("Duration exceeds 15 minutes (\(Int(duration))s) without music or DJ set markers; preserved as metadata")
+            reasons.append("Duration exceeds 15 minutes (\(Song.formatDuration(duration))) without music or DJ set markers; preserved as metadata")
             return MusicClassificationResult(classification: .uncertain, confidence: 0.60, reasons: reasons)
         }
 

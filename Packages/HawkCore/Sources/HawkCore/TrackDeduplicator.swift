@@ -66,7 +66,8 @@ public enum TrackDeduplicator {
             sourceId: primary.sourceId ?? candidate.sourceId,
             version: primary.version ?? candidate.version,
             providerIdentifiers: mergedProviders,
-            explicitStatus: primary.explicitStatus || candidate.explicitStatus
+            explicitStatus: primary.explicitStatus || candidate.explicitStatus,
+            dateAdded: primary.dateAdded ?? candidate.dateAdded
         )
     }
 }

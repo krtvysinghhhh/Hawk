@@ -43,4 +43,22 @@ final class HawkCoreTests: XCTestCase {
         XCTAssertTrue(favs.isFavorites)
         XCTAssertEqual(favs.id, Playlist.favoritesId)
     }
+
+    func testNonFiniteDurationsAreSafe() {
+        XCTAssertEqual(Song.formatDuration(.infinity), "--:--")
+        XCTAssertEqual(Song.formatDuration(.nan), "--:--")
+        XCTAssertEqual(Song(id: "bad", title: "Bad", artist: "A", duration: .infinity).duration, 0)
+    }
+
+    func testPersistenceFailureDoesNotMutateMemory() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let store = PlaylistStore(storageURL: root) // a directory cannot be replaced by a JSON file
+        do {
+            _ = try await store.createPlaylist(title: "Must Fail")
+            XCTFail("Expected storage failure")
+        } catch {}
+        let playlists = await store.getAllPlaylists()
+        XCTAssertFalse(playlists.contains { $0.title == "Must Fail" })
+    }
 }

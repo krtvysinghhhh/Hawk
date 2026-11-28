@@ -39,9 +39,7 @@ public actor ArtworkResolver {
 
         // YouTube thumbnail upgrade
         if str.contains("ytimg.com") || str.contains("googleusercontent.com") {
-            let upgraded = str.replacingOccurrences(of: "default.jpg", with: "hqdefault.jpg")
-                .replacingOccurrences(of: "hqdefault.jpg", with: "maxresdefault.jpg")
-            return URL(string: upgraded) ?? url
+            return url
         }
 
         return url

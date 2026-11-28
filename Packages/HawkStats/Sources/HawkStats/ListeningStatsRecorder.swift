@@ -12,8 +12,15 @@ public actor ListeningStatsRecorder {
     private var lastSampleTimestamp: Date?
     private var currentTrackListenedSeconds: Double = 0
     private var playCountRegistered: Bool = false
+    private var recentlyPlayedRegistered = false
+    private var lastFlushDate = Date.distantPast
+    private var isDirty = false
+    public private(set) var lastPersistenceError: String?
+    private var lastPlaybackPosition: TimeInterval?
+    private let flushInterval: TimeInterval = 10
 
     private var activeBucket: MonthlyBucket?
+    private var pendingBuckets: [String: MonthlyBucket] = [:]
     private var recentlyPlayed: [Song] = []
 
     public init(storageDirectory: URL? = nil) {
@@ -27,6 +34,7 @@ public actor ListeningStatsRecorder {
         }
         self.storageDirectory = dir
         self.recentlyPlayedURL = dir.appendingPathComponent("recently_played.json")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
         // Load persisted recent tracks
         if let data = try? Data(contentsOf: self.recentlyPlayedURL),
@@ -50,18 +58,20 @@ public actor ListeningStatsRecorder {
     /// - Parameters:
     ///   - song: The currently playing song.
     ///   - isPlaying: Whether audio is genuinely rendering.
-    public func onSample(song: Song, isPlaying: Bool) {
-        let now = Date()
+    public func onSample(song: Song, isPlaying: Bool, playbackPosition: TimeInterval? = nil, timestamp now: Date = Date()) {
+        let restarted = playbackPosition.map { position in
+            position < 1 && (lastPlaybackPosition ?? 0) > 3
+        } ?? false
+        lastPlaybackPosition = playbackPosition
 
-        if currentSongId != song.id {
-            // New track started: record into listening history
-            currentSongId = song.id
+        if currentSongId != song.queueEntryId.uuidString || restarted {
+            // A selection is not history until audio has rendered.
+            currentSongId = song.queueEntryId.uuidString
             currentSong = song
             currentTrackListenedSeconds = 0
             playCountRegistered = false
+            recentlyPlayedRegistered = false
             lastSampleTimestamp = isPlaying ? now : nil
-
-            recordRecentlyPlayed(song: song)
             return
         }
 
@@ -83,6 +93,11 @@ public actor ListeningStatsRecorder {
 
         currentTrackListenedSeconds += delta
 
+        if !recentlyPlayedRegistered && currentTrackListenedSeconds >= 1 {
+            recentlyPlayedRegistered = true
+            recordRecentlyPlayed(song: song)
+        }
+
         // Play count qualifies at 50% of track length or 4 minutes (240s floor)
         let threshold = song.duration > 0 ? min(song.duration * 0.5, 240.0) : 30.0
         let qualifiesPlayCount = !playCountRegistered && currentTrackListenedSeconds >= threshold
@@ -91,7 +106,7 @@ public actor ListeningStatsRecorder {
             playCountRegistered = true
         }
 
-        recordListening(song: song, seconds: delta, countPlay: qualifiesPlayCount)
+        recordListening(song: song, seconds: delta, countPlay: qualifiesPlayCount, timestamp: now)
     }
 
     private func recordRecentlyPlayed(song: Song) {
@@ -108,64 +123,80 @@ public actor ListeningStatsRecorder {
         try? data.write(to: recentlyPlayedURL, options: .atomic)
     }
 
-    private func recordListening(song: Song, seconds: Double, countPlay: Bool) {
-        let monthKey = currentMonthKey()
-        var bucket = activeBucket ?? loadBucket(monthKey: monthKey) ?? MonthlyBucket(monthKey: monthKey)
+    private func recordListening(song: Song, seconds: Double, countPlay: Bool, timestamp: Date) {
+        let monthKey = currentMonthKey(timestamp)
+        if activeBucket?.monthKey != monthKey {
+            flush()
+            activeBucket = pendingBuckets[monthKey] ?? loadBucket(monthKey: monthKey) ?? MonthlyBucket(monthKey: monthKey)
+        }
+        guard activeBucket != nil else { return }
+        pendingBuckets.removeValue(forKey: monthKey)
+        activeBucket!.totalListeningSeconds += seconds
 
-        bucket.totalListeningSeconds += seconds
-
-        let day = Calendar.current.component(.day, from: Date())
-        bucket.dailyListeningSeconds[day, default: 0] += seconds
+        let day = Calendar.current.component(.day, from: timestamp)
+        activeBucket!.dailyListeningSeconds[day, default: 0] += seconds
 
         // Update track stat
-        var trackStat = bucket.tracks[song.id] ?? TrackPlayStat(
+        if activeBucket!.tracks[song.id] == nil { activeBucket!.tracks[song.id] = TrackPlayStat(
             songId: song.id,
             title: song.title,
             artist: song.artist,
             playCount: 0,
             totalSeconds: 0
-        )
-        trackStat.totalSeconds += seconds
-        if countPlay { trackStat.playCount += 1 }
-        bucket.tracks[song.id] = trackStat
+        ) }
+        activeBucket!.tracks[song.id]!.totalSeconds += seconds
+        if countPlay { activeBucket!.tracks[song.id]!.playCount += 1 }
 
         // Update artist stat
-        var artistStat = bucket.artists[song.artist] ?? ArtistPlayStat(
+        if activeBucket!.artists[song.artist] == nil { activeBucket!.artists[song.artist] = ArtistPlayStat(
             name: song.artist,
             playCount: 0,
             totalSeconds: 0
-        )
-        artistStat.totalSeconds += seconds
-        if countPlay { artistStat.playCount += 1 }
-        bucket.artists[song.artist] = artistStat
-
-        activeBucket = bucket
-
-        // Flush bucket asynchronously
-        saveBucket(bucket)
+        ) }
+        activeBucket!.artists[song.artist]!.totalSeconds += seconds
+        if countPlay { activeBucket!.artists[song.artist]!.playCount += 1 }
+        isDirty = true
+        if Date().timeIntervalSince(lastFlushDate) >= flushInterval { flush() }
     }
 
     public func getMonthlyReplay(monthKey: String) -> MonthlyBucket? {
+        if let pending = pendingBuckets[monthKey] { return pending }
         if let active = activeBucket, active.monthKey == monthKey {
             return active
         }
         return loadBucket(monthKey: monthKey)
     }
 
-    private func currentMonthKey() -> String {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM"
-        return formatter.string(from: Date())
+    private func currentMonthKey(_ date: Date = Date()) -> String {
+        let parts = Calendar(identifier: .gregorian).dateComponents([.year, .month], from: date)
+        return String(format: "%04d-%02d", parts.year ?? 0, parts.month ?? 0)
     }
 
     private func bucketFileURL(monthKey: String) -> URL {
         storageDirectory.appendingPathComponent("\(monthKey).json")
     }
 
-    private func saveBucket(_ bucket: MonthlyBucket) {
+    private func saveBucket(_ bucket: MonthlyBucket) throws {
         let file = bucketFileURL(monthKey: bucket.monthKey)
-        guard let data = try? JSONEncoder().encode(bucket) else { return }
-        try? data.write(to: file, options: .atomic)
+        let data = try JSONEncoder().encode(bucket)
+        try data.write(to: file, options: .atomic)
+    }
+
+    /// Persists accumulated samples at lifecycle boundaries and bounded intervals.
+    public func flush() {
+        guard isDirty else { return }
+        if let activeBucket { pendingBuckets[activeBucket.monthKey] = activeBucket }
+        do {
+            for (key, bucket) in pendingBuckets {
+                try saveBucket(bucket)
+                pendingBuckets.removeValue(forKey: key)
+            }
+            isDirty = false
+            lastFlushDate = Date()
+            lastPersistenceError = nil
+        } catch {
+            lastPersistenceError = error.localizedDescription
+        }
     }
 
     private func loadBucket(monthKey: String) -> MonthlyBucket? {

@@ -10,6 +10,7 @@ import HawkUI
 /// and full integration with CPNowPlayingTemplate.
 public final class HawkCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
     public var interfaceController: CPInterfaceController?
+    private var changeObservers: [NSObjectProtocol] = []
 
     public func templateApplicationScene(
         _ templateApplicationScene: CPTemplateApplicationScene,
@@ -21,8 +22,10 @@ public final class HawkCarPlaySceneDelegate: UIResponder, CPTemplateApplicationS
 
     public func templateApplicationScene(
         _ templateApplicationScene: CPTemplateApplicationScene,
-        didDisconnect interfaceController: CPInterfaceController
+        didDisconnectInterfaceController interfaceController: CPInterfaceController
     ) {
+        changeObservers.forEach(NotificationCenter.default.removeObserver)
+        changeObservers.removeAll()
         self.interfaceController = nil
     }
 
@@ -103,7 +106,7 @@ public final class HawkCarPlaySceneDelegate: UIResponder, CPTemplateApplicationS
             let favorites = await PlaylistStore.shared.getFavorites().songs
             var items: [CPListItem] = []
 
-            for song in favorites {
+            for song in favorites.prefix(100) {
                 let item = CPListItem(text: song.title, detailText: song.artist)
                 item.handler = { [weak self] _, completion in
                     self?.playSong(song, context: favorites)
@@ -141,7 +144,7 @@ public final class HawkCarPlaySceneDelegate: UIResponder, CPTemplateApplicationS
             let playlists = await PlaylistStore.shared.getAllPlaylists()
             var items: [CPListItem] = []
 
-            for p in playlists {
+            for p in playlists.prefix(100) {
                 let item = CPListItem(text: p.title, detailText: "\(p.songs.count) tracks")
                 item.handler = { [weak self] _, completion in
                     self?.showPlaylistDetails(playlist: p)
@@ -199,7 +202,7 @@ public final class HawkCarPlaySceneDelegate: UIResponder, CPTemplateApplicationS
 
     private func showPlaylistDetails(playlist: Playlist) {
         var items: [CPListItem] = []
-        for song in playlist.songs {
+        for song in playlist.songs.prefix(100) {
             let item = CPListItem(text: song.title, detailText: song.artist)
             item.handler = { [weak self] _, completion in
                 self?.playSong(song, context: playlist.songs)
@@ -249,15 +252,14 @@ public final class HawkCarPlaySceneDelegate: UIResponder, CPTemplateApplicationS
     private func showArtistSongs(artist: String) {
         Task { @MainActor [weak self] in
             guard let self = self else { return }
-            let favs = await PlaylistStore.shared.getFavorites().songs
-            var all: [Song] = favs
+            var all: [Song] = []
             for p in await PlaylistStore.shared.getAllPlaylists() {
                 all.append(contentsOf: p.songs)
             }
 
-            let matching = all.filter { $0.artist.localizedCaseInsensitiveContains(artist) }
+            let matching = TrackDeduplicator.deduplicate(all).filter { $0.artist.compare(artist, options: .caseInsensitive) == .orderedSame }
             var items: [CPListItem] = []
-            for song in matching {
+            for song in matching.prefix(100) {
                 let item = CPListItem(text: song.title, detailText: song.artist)
                 item.handler = { [weak self] _, completion in
                     self?.playSong(song, context: matching)
@@ -277,10 +279,11 @@ public final class HawkCarPlaySceneDelegate: UIResponder, CPTemplateApplicationS
     private func showCurrentQueue() {
         let queue = PlaybackCoordinator.shared.queue
         var items: [CPListItem] = []
-        for song in queue {
+        for song in queue.prefix(100) {
             let item = CPListItem(text: song.title, detailText: song.artist)
             item.handler = { [weak self] _, completion in
-                self?.playSong(song, context: queue)
+                PlaybackCoordinator.shared.play(song: song)
+                self?.pushNowPlaying()
                 completion()
             }
             items.append(item)
@@ -298,8 +301,15 @@ public final class HawkCarPlaySceneDelegate: UIResponder, CPTemplateApplicationS
     }
 
     private func setupNowPlayingObservers() {
-        CPNowPlayingTemplate.shared.isUpNextButtonEnabled = true
-        CPNowPlayingTemplate.shared.isAlbumArtistButtonEnabled = true
+        // Do not expose auxiliary controls until their observer callbacks exist.
+        CPNowPlayingTemplate.shared.isUpNextButtonEnabled = false
+        CPNowPlayingTemplate.shared.isAlbumArtistButtonEnabled = false
+        changeObservers.forEach(NotificationCenter.default.removeObserver)
+        changeObservers = [PlaylistStore.didChangeNotification, QueueManager.didChangeNotification].map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.buildRootInterface() }
+            }
+        }
     }
 }
 #endif

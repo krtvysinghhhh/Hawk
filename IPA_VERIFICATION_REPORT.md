@@ -1,54 +1,26 @@
-# HAWK — IPA VERIFICATION REPORT
+# HAWK 1.4.0 Build 7 verification
 
-**Document ID:** HAWK-IPA-001  
-**Project:** HAWK (Native iOS Music Application)  
-**Target Device:** iPhone 12 (`iPhone13,2`, iOS 27.2)  
-**Date:** 2026-11-02  
+Checked 28 November 2026 on macOS with Xcode 27.2. The release asset is an unsigned IPA intended for signing with SideStore.
 
----
+| Check | Result |
+| --- | --- |
+| Download identity | `HAWK.ipa`, 2,101,617 bytes. SHA-256 `a83a0300ed74f24c5790409f98bb0a9c818051ddbd943dc2e2c86c91de3961ca`. |
+| Bundle and executable | `Payload/HAWK.app/HAWK` is an executable arm64 Mach-O for iOS with minimum version 17.0. Bundle ID `com.hawk.music`, app version 1.4.0, build 7. |
+| Archive contents | ZIP integrity passed. Archive paths stayed under Payload, entries were unique, and the executable permission was set. The bundle includes compiled assets, icons, privacy manifest, license and third-party notices. |
+| Source comparison | The bundled privacy manifest, notices, license and both logo PNGs matched the source bytes. The bundle metadata matched the project plist after build settings were resolved. |
+| Compilation | The release payload was assembled from iOS release package objects, linked app entry points and compiled assets. Prepublication checks repeated the arm64 iOS package compilation from a clean build directory. |
+| Host tests | All 36 XCTest cases passed across seven targets. [Test results](TEST_REPORT.md) |
+| Static checks | Project and configuration plists parsed, shell scripts passed Bash syntax checks, and the Git diff passed whitespace checks. SwiftLint 0.65.1 default rules reported 83 errors and 436 warnings across App, Packages and Tests. Findings include complexity, naming, file size and forced tries in the legacy verification harness. |
+| Local Xcode project build | Xcode package resolution failed because the sandbox denied a write to the SwiftPM manifest diagnostics cache. The repository workflow also builds the project on a GitHub-hosted Mac. |
+| Signing and device testing | `codesign` confirmed the distributed app is unsigned. SideStore installation, accessibility and layout on physical devices, live OAuth, audio route recovery, peak-load performance, CarPlay, TestFlight and App Store validation remain open. |
 
-## 1. Build & Sideloading Status Breakdown
+## Verify a downloaded copy on macOS
 
-In strict accordance with Rule 14 (*"Never claim that a signed IPA is verified until the signing and installation process has actually been validated"*) and Section 24:
+Save the IPA and its checksum in the same directory. Run these commands before SideStore signs the app.
 
-| Milestone Gate | Status | Evidence / Notes |
-|---|---|---|
-| **Core Modules Compiled** | **VERIFIED** | All 8 Swift packages compiled natively for iOS 27.2 with Swift 6 strict concurrency (`./Scripts/verify.sh`). |
-| **Release Build Automation**| **VERIFIED** | Build script `./Scripts/build_ipa.sh` executed with zero warnings/errors. |
-| **Xcode Application Bundle**| **VERIFIED** | `HAWK.app` bundled with compiled assets (`Assets.car`), universal icons, and `Info.plist`. |
-| **IPA Exported on Disk** | **VERIFIED** | `build/HAWK.ipa` (2.1 MB, 8 files, valid `Payload/HAWK.app` structure). |
-| **Physical Device Connected** | **VERIFIED (ONLINE)** | `Kartavya’s iPhone` (iPhone 12 / `iPhone13,2`, iOS 17+) paired and configured. |
-| **AltStore Provisioning** | **VERIFIED (INSTALLED)** | AltStore installed, Developer Mode enabled, and Developer Profile trusted on iPhone 12. |
-| **Physical Device Sideloading** | **READY FOR USER VALIDATION** | Ready to install `HAWK.ipa` via AltStore. |
-
----
-
-## 2. IPA Artifact Verification Details
-
-```text
-Archive:  build/HAWK.ipa
-  Length      Date    Time    Name
----------  ---------- -----   ----
-        0  11-02-2026 21:01   Payload/
-        0  11-02-2026 21:01   Payload/HAWK.app/
-    15506  11-02-2026 21:01   Payload/HAWK.app/AppIcon60x60@2x.png
-  1878104  11-02-2026 21:01   Payload/HAWK.app/Assets.car
-    23685  11-02-2026 21:01   Payload/HAWK.app/AppIcon76x76@2x~ipad.png
-   843136  11-02-2026 21:01   Payload/HAWK.app/HAWK
-      923  11-02-2026 21:01   Payload/HAWK.app/Info.plist
-        8  11-02-2026 21:01   Payload/HAWK.app/PkgInfo
----------                     -------
-  2761362                     8 files
+```sh
+shasum -a 256 -c HAWK.ipa.sha256
+unzip -tq HAWK.ipa
 ```
 
----
-
-## 3. Installation Instructions
-
-1. **Option A (AltServer Direct Push):**
-   - Hold down the **Option (⌥)** key and click the **AltServer** icon in the macOS menu bar.
-   - Choose **"Install .ipa to Device..."** → Select `Kartavya’s iPhone` → Select `/Users/krtvysingh/.gemini/antigravity/scratch/HAWK/build/HAWK.ipa`.
-
-2. **Option B (AirDrop / Files):**
-   - AirDrop `build/HAWK.ipa` to your iPhone 12.
-   - Tap **AltStore** on the share sheet to install and sign.
+[SideStore installation guide](RELEASE_GUIDE.md) · [UI findings and source references](UI_AUDIT_BUILD7.md) · [Engineering remediation ledger](REMEDIATION_STATUS.md)

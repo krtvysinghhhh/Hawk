@@ -18,10 +18,14 @@ public struct PlaylistEnvelope: Codable, Sendable {
 /// automated migration, corruption detection, and backup recovery.
 public actor PlaylistStore {
     public static let shared = PlaylistStore()
+    public static let didChangeNotification = Notification.Name("HawkPlaylistStoreDidChange")
 
     private let fileURL: URL
     private let backupURL: URL
     private var playlists: [String: Playlist] = [:]
+    private let unsupportedSchema: Int?
+    public private(set) var lastPersistenceError: String?
+    public private(set) var revision: UInt64 = 0
 
     public init(storageURL: URL? = nil) {
         let url: URL
@@ -34,6 +38,9 @@ public actor PlaylistStore {
         }
         self.fileURL = url
         self.backupURL = url.deletingPathExtension().appendingPathExtension("backup.json")
+        if let data = try? Data(contentsOf: url), let envelope = try? JSONDecoder().decode(PlaylistEnvelope.self, from: data), envelope.schemaVersion > PlaylistEnvelope.currentVersion {
+            unsupportedSchema = envelope.schemaVersion
+        } else { unsupportedSchema = nil }
 
         self.playlists = Self.loadPlaylistsWithRecovery(from: url, backupURL: self.backupURL)
     }
@@ -48,7 +55,8 @@ public actor PlaylistStore {
 
         if let data = try? Data(contentsOf: url) {
             // Attempt 1: Versioned envelope
-            if let envelope = try? JSONDecoder().decode(PlaylistEnvelope.self, from: data) {
+            if let envelope = try? JSONDecoder().decode(PlaylistEnvelope.self, from: data),
+               envelope.schemaVersion <= PlaylistEnvelope.currentVersion {
                 for p in envelope.playlists {
                     initialPlaylists[p.id] = p
                 }
@@ -107,20 +115,22 @@ public actor PlaylistStore {
     }
 
     // MARK: - Write Operations
-    public func createPlaylist(title: String, initialSongs: [Song] = []) -> Playlist {
+    public func createPlaylist(title: String, initialSongs: [Song] = []) throws -> Playlist {
         let newPlaylist = Playlist(title: title, songs: initialSongs)
-        playlists[newPlaylist.id] = newPlaylist
-        save()
+        var candidate = playlists
+        candidate[newPlaylist.id] = newPlaylist
+        try commit(candidate)
         return newPlaylist
     }
 
-    public func deletePlaylist(id: String) {
+    public func deletePlaylist(id: String) throws {
         guard id != Playlist.favoritesId else { return } // Protect Favorites
-        playlists.removeValue(forKey: id)
-        save()
+        var candidate = playlists
+        candidate.removeValue(forKey: id)
+        try commit(candidate)
     }
 
-    public func toggleFavorite(song: Song) -> Bool {
+    public func toggleFavorite(song: Song) throws -> Bool {
         var favs = getFavorites()
         let currentlyFavorited = favs.songs.contains { $0.id == song.id }
 
@@ -131,39 +141,49 @@ public actor PlaylistStore {
         }
 
         favs.dateModified = Date()
-        playlists[Playlist.favoritesId] = favs
-        save()
+        var candidate = playlists
+        candidate[Playlist.favoritesId] = favs
+        try commit(candidate)
 
         return !currentlyFavorited
     }
 
-    public func addSong(to playlistId: String, song: Song) {
+    public func addSong(to playlistId: String, song: Song) throws {
         guard var playlist = playlists[playlistId] else { return }
         if !playlist.songs.contains(where: { $0.id == song.id }) {
             playlist.songs.append(song)
             playlist.dateModified = Date()
-            playlists[playlistId] = playlist
-            save()
+            var candidate = playlists
+            candidate[playlistId] = playlist
+            try commit(candidate)
         }
     }
 
-    public func removeSong(from playlistId: String, songId: String) {
+    public func removeSong(from playlistId: String, songId: String) throws {
         guard var playlist = playlists[playlistId] else { return }
         playlist.songs.removeAll { $0.id == songId }
         playlist.dateModified = Date()
-        playlists[playlistId] = playlist
-        save()
+        var candidate = playlists
+        candidate[playlistId] = playlist
+        try commit(candidate)
     }
 
-    public func importPlaylist(_ playlist: Playlist) {
-        playlists[playlist.id] = playlist
-        save()
+    public func importPlaylist(_ playlist: Playlist) throws {
+        var candidate = playlists
+        candidate[playlist.id] = playlist
+        try commit(candidate)
     }
 
     // MARK: - Persistence & Verification
-    private func save() {
-        let envelope = PlaylistEnvelope(playlists: Array(playlists.values))
-        guard let data = try? JSONEncoder().encode(envelope) else { return }
+    private func commit(_ candidate: [String: Playlist]) throws {
+        if let unsupportedSchema { throw HawkError.storageError("Playlist schema \(unsupportedSchema) requires a newer version of HAWK; existing data was preserved") }
+        let envelope = PlaylistEnvelope(playlists: Array(candidate.values))
+        let data: Data
+        do { data = try JSONEncoder().encode(envelope) }
+        catch {
+            lastPersistenceError = error.localizedDescription
+            throw HawkError.storageError("Unable to encode playlists: \(error.localizedDescription)")
+        }
 
         let tmpURL = fileURL.appendingPathExtension("tmp")
         do {
@@ -171,22 +191,35 @@ public actor PlaylistStore {
 
             // Verify write integrity before replacing primary file
             let verifyData = try Data(contentsOf: tmpURL)
-            guard (try? JSONDecoder().decode(PlaylistEnvelope.self, from: verifyData)) != nil else {
-                try? FileManager.default.removeItem(at: tmpURL)
-                return
-            }
+            _ = try JSONDecoder().decode(PlaylistEnvelope.self, from: verifyData)
 
-            // Write backup copy
-            try? data.write(to: backupURL, options: .atomic)
+            // Keep a recoverable copy of the previous known-good primary.
+            if FileManager.default.fileExists(atPath: fileURL.path) {
+                let previous = try Data(contentsOf: fileURL)
+                if (try? JSONDecoder().decode(PlaylistEnvelope.self, from: previous)) != nil || (try? JSONDecoder().decode([Playlist].self, from: previous)) != nil {
+                    try previous.write(to: backupURL, options: .atomic)
+                }
+            }
 
             // Atomic rename/move to destination
             if FileManager.default.fileExists(atPath: fileURL.path) {
-                _ = try? FileManager.default.replaceItemAt(fileURL, withItemAt: tmpURL)
+                _ = try FileManager.default.replaceItemAt(fileURL, withItemAt: tmpURL)
             } else {
-                try? FileManager.default.moveItem(at: tmpURL, to: fileURL)
+                try FileManager.default.moveItem(at: tmpURL, to: fileURL)
             }
+            let persisted = try Data(contentsOf: fileURL)
+            let decoded = try JSONDecoder().decode(PlaylistEnvelope.self, from: persisted)
+            guard persisted == data, decoded.schemaVersion == PlaylistEnvelope.currentVersion else {
+                throw HawkError.storageError("Playlist schema verification failed")
+            }
+            playlists = candidate
+            revision &+= 1
+            lastPersistenceError = nil
+            NotificationCenter.default.post(name: Self.didChangeNotification, object: nil)
         } catch {
             try? FileManager.default.removeItem(at: tmpURL)
+            lastPersistenceError = error.localizedDescription
+            throw HawkError.storageError("Unable to save playlists: \(error.localizedDescription)")
         }
     }
 }

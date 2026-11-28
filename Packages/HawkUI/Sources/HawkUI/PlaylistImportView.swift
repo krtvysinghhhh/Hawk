@@ -15,6 +15,7 @@ public struct PlaylistImportView: View {
     @State private var editablePlaylistTitle: String = ""
     @State private var showFilePicker: Bool = false
     @State private var errorMessage: String?
+    @State private var approvedAmbiguousTrackIDs: Set<Int> = []
 
     public init() {}
 
@@ -80,7 +81,7 @@ public struct PlaylistImportView: View {
                         .textInputAutocapitalization(.never)
 #endif
 
-                    Text("Supports Spotify playlist links, public YouTube Music lists, and web M3U/M3U8 playlists.")
+                    Text("Supports Spotify playlist metadata and public HTTPS M3U/M3U8 or HAWK JSON files.")
                         .font(.caption)
                         .foregroundColor(HawkTheme.textTertiary)
 
@@ -212,7 +213,10 @@ public struct PlaylistImportView: View {
                 if !result.ambiguousTracks.isEmpty {
                     Section(header: Text("Ambiguous Matches (\(result.ambiguousTracks.count))").foregroundColor(HawkTheme.textSecondary)) {
                         ForEach(result.ambiguousTracks) { item in
-                            HStack {
+                            Button {
+                                if approvedAmbiguousTrackIDs.contains(item.id) { approvedAmbiguousTrackIDs.remove(item.id) }
+                                else { approvedAmbiguousTrackIDs.insert(item.id) }
+                            } label: { HStack {
                                 Image(systemName: "exclamationmark.triangle.fill")
                                     .foregroundColor(.orange)
                                 VStack(alignment: .leading, spacing: 2) {
@@ -223,7 +227,11 @@ public struct PlaylistImportView: View {
                                         .font(.system(size: 12))
                                         .foregroundColor(HawkTheme.textSecondary)
                                 }
-                            }
+                                Spacer()
+                                Image(systemName: approvedAmbiguousTrackIDs.contains(item.id) ? "checkmark.circle.fill" : "circle")
+                                    .foregroundColor(approvedAmbiguousTrackIDs.contains(item.id) ? .green : .secondary)
+                            } }
+                            .buttonStyle(.plain)
                         }
                     }
                 }
@@ -308,16 +316,27 @@ public struct PlaylistImportView: View {
         switch result {
         case .success(let urls):
             guard let url = urls.first else { return }
-            guard url.startAccessingSecurityScopedResource() else { return }
-            defer { url.stopAccessingSecurityScopedResource() }
-
             isProcessing = true
             progressMessage = "Parsing file..."
             errorMessage = nil
 
             Task {
                 do {
-                    let data = try Data(contentsOf: url)
+                    let data = try await Task.detached(priority: .userInitiated) {
+                        guard url.startAccessingSecurityScopedResource() else {
+                            throw HawkError.storageError("The selected file is no longer accessible")
+                        }
+                        defer { url.stopAccessingSecurityScopedResource() }
+                        let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+                        guard size <= UniversalPlaylistImporter.maxPayloadBytes else {
+                            throw HawkError.storageError("Playlist files are limited to 5 MB")
+                        }
+                        let handle = try FileHandle(forReadingFrom: url)
+                        defer { try? handle.close() }
+                        let bytes = try handle.read(upToCount: UniversalPlaylistImporter.maxPayloadBytes + 1) ?? Data()
+                        guard bytes.count <= UniversalPlaylistImporter.maxPayloadBytes else { throw HawkError.storageError("Playlist files are limited to 5 MB") }
+                        return bytes
+                    }.value
                     if let stringContent = String(data: data, encoding: .utf8), stringContent.contains("#EXTM3U") {
                         if UniversalPlaylistImporter.isHLSManifest(content: stringContent) {
                             self.errorMessage = "HLS stream manifests cannot be imported as audio playlists."
@@ -335,9 +354,9 @@ public struct PlaylistImportView: View {
                         self.editablePlaylistTitle = res.playlistTitle
                         self.importResult = res
                     } else if let jsonPlaylist = try? UniversalPlaylistImporter.parseJSON(data: data) {
-                        let tracks = jsonPlaylist.songs.map { ($0.title, $0.artist, $0.duration) }
-                        progressMessage = "Matching \(tracks.count) tracks..."
-                        let res = await UniversalPlaylistImporter.matchAndImport(tracks: tracks, playlistTitle: jsonPlaylist.title)
+                        let res = PlaylistImportResult(playlistTitle: jsonPlaylist.title, orderedTracks: jsonPlaylist.songs.enumerated().map { index, song in
+                            ImportedTrackItem(id: index, title: song.title, artist: song.artist, duration: song.duration, matchedSong: song, matchConfidence: 1)
+                        })
                         self.editablePlaylistTitle = res.playlistTitle
                         self.importResult = res
                     } else {
@@ -357,19 +376,26 @@ public struct PlaylistImportView: View {
 
     private func commitImport(result: PlaylistImportResult) {
         Task {
-            // Combine matched tracks + ambiguous approved tracks
-            var finalSongs = result.matchedTracks
-            for amb in result.ambiguousTracks {
-                if let song = amb.matchedSong, !finalSongs.contains(where: { $0.id == song.id }) {
-                    finalSongs.append(song)
+            // Preserve source order. Ambiguous matches require explicit approval;
+            // unavailable entries remain visible metadata rather than disappearing.
+            let finalSongs: [Song] = result.orderedTracks.compactMap { item in
+                if item.matchConfidence >= TrackMatcher.confidenceThreshold { return item.matchedSong }
+                if approvedAmbiguousTrackIDs.contains(item.id) { return item.matchedSong }
+                if item.matchedSong == nil {
+                    return Song(id: "import-metadata-\(item.id)-\(item.title)-\(item.artist)", title: item.title, artist: item.artist, duration: item.duration, sourceId: "import-metadata")
                 }
+                return nil
             }
 
             let title = editablePlaylistTitle.trimmingCharacters(in: .whitespaces).isEmpty
                 ? result.playlistTitle : editablePlaylistTitle
 
-            _ = await PlaylistStore.shared.createPlaylist(title: title, initialSongs: finalSongs)
-            dismiss()
+            do {
+                _ = try await PlaylistStore.shared.createPlaylist(title: title, initialSongs: finalSongs)
+                dismiss()
+            } catch {
+                errorMessage = error.localizedDescription
+            }
         }
     }
 }

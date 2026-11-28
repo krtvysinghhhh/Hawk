@@ -76,7 +76,7 @@ public struct MiniPlayerView: View {
                                 .contentTransition(.symbolEffect(.replace))
                         }
                     }
-                    .frame(width: 32, height: 32)
+                    .frame(width: 44, height: 44)
                 }
                 .hawkPressEffect()
                 .accessibilityLabel(isPlaying ? "Pause" : "Play")
@@ -85,7 +85,7 @@ public struct MiniPlayerView: View {
                     Image(systemName: "forward.fill")
                         .font(.system(size: 18))
                         .foregroundColor(HawkTheme.textSecondary)
-                        .frame(width: 32, height: 32)
+                        .frame(width: 44, height: 44)
                 }
                 .hawkPressEffect()
                 .accessibilityLabel("Next Track")
@@ -96,5 +96,6 @@ public struct MiniPlayerView: View {
         .hawkLiquidGlass(cornerRadius: 16, strokeOpacity: 0.22)
         .padding(.horizontal, 12)
         .onTapGesture(perform: onTap)
+        .accessibilityAction(named: "Open Now Playing", onTap)
     }
 }

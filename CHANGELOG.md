@@ -6,6 +6,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## 1.4.0 Build 7 — 2026-11-28
+
+- Personalized album and artist shelves, recent searches, full-width Library hit targets and adaptive player artwork.
+- Queue identity, playlist recovery, account synchronization, download handling and audio transition fixes. [Remediation ledger](REMEDIATION_STATUS.md)
+- Unsigned arm64 iOS IPA for SideStore. [Installation guide](RELEASE_GUIDE.md) · [Verification results](IPA_VERIFICATION_REPORT.md)
+
 ## [1.4.0] - 2026-11-04
 
 ### Fixed (P0 Google OAuth 401 invalid_client & RFC 8252 Compliance)

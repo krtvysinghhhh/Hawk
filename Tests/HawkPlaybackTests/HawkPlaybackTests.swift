@@ -1,8 +1,79 @@
 import XCTest
+import AVFoundation
+import HawkSources
 @testable import HawkPlayback
 @testable import HawkCore
 
 final class HawkPlaybackTests: XCTestCase {
+
+    private struct DelayedProvider: MusicSourceProvider {
+        let sourceId = "delayed"
+        let displayName = "Fixture"
+        let capabilities: Set<SourceCapability> = [.streamResolution]
+        func search(query: String, filter: SearchFilter) async throws -> [Song] { [] }
+        func resolveStream(song: Song, qualityCeiling: AudioQuality) async throws -> SourceStream {
+            try await Task.sleep(for: .milliseconds(100))
+            return SourceStream(url: URL(fileURLWithPath: "/tmp/hawk-missing-fixture-\(song.id).m4a"), sourceId: sourceId)
+        }
+    }
+
+    func testPauseDuringResolutionCannotStartPlayback() async throws {
+        let engine = HawkAudioEngine(resolver: SourceResolver(providers: [DelayedProvider()]))
+        let song = Song(id: UUID().uuidString, title: "Delayed", artist: "Fixture", sourceId: "delayed")
+        let play = Task { try await engine.play(song: song) }
+        while await engine.activePlayRequestId == 0 { await Task.yield() }
+        await engine.pause()
+        try await play.value
+        let state = await engine.playbackState
+        let prepared = await engine.hasPreparedCurrentItem
+        XCTAssertTrue(state.isPaused)
+        XCTAssertFalse(prepared)
+    }
+
+    func testAudioTapProcessesChannelsIndependently() throws {
+        let context = EqualizerTapContext()
+        var format = AudioStreamBasicDescription(mSampleRate: 48_000, mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked, mBytesPerPacket: 8,
+            mFramesPerPacket: 1, mBytesPerFrame: 8, mChannelsPerFrame: 2, mBitsPerChannel: 32, mReserved: 0)
+        context.prepare(format)
+        let count = 4_800
+        var samples = [Float](repeating: 0, count: count * 2)
+        for frame in 0..<count { samples[frame * 2] = 0.1 * sin(2 * .pi * Float(frame) * 1000 / 48_000) }
+        EqualizerParameters.shared.update(enabled: true, gains: [0, 0, 0, 0, 0, 6, 0, 0, 0, 0])
+        defer { EqualizerParameters.shared.update(enabled: false, gains: Array(repeating: 0, count: 10)) }
+        samples.withUnsafeMutableBytes { bytes in
+            var list = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(mNumberChannels: 2, mDataByteSize: UInt32(bytes.count), mData: bytes.baseAddress))
+            context.process(&list, frames: count)
+        }
+        let left = stride(from: 1000, to: count, by: 1).map { samples[$0 * 2] }
+        let rms = sqrt(left.reduce(Float(0)) { $0 + $1 * $1 } / Float(left.count))
+        XCTAssertGreaterThan(rms, 0.12)
+        XCTAssertTrue(stride(from: 1, to: samples.count, by: 2).allSatisfy { samples[$0] == 0 })
+        XCTAssertTrue(samples.allSatisfy(\.isFinite))
+        _ = format
+    }
+
+    func testQueueMutationInvariantsUnderLoad() async {
+        let q = QueueManager()
+        let songs = (0..<10_000).map { Song(id: "\($0 % 20)", title: "Track \($0)", artist: "A") }
+        await q.setContext(songs: songs, startAt: 500)
+        let active = await q.currentSong!.queueEntryId
+        for index in 0..<100 {
+            await q.playNext(song: songs[index])
+            await q.addToQueue(song: songs[index])
+            await q.toggleShuffle()
+            let current = await q.currentSong
+            XCTAssertEqual(current?.queueEntryId, active)
+        }
+        let timeline = await q.fullTimeline
+        XCTAssertEqual(Set(timeline.map(\.queueEntryId)).count, timeline.count)
+        let removed = timeline[700].queueEntryId
+        await q.removeTrack(entryId: removed)
+        await q.toggleShuffle()
+        await q.toggleShuffle()
+        let after = await q.fullTimeline
+        XCTAssertFalse(after.contains { $0.queueEntryId == removed })
+    }
 
     func testQueueTierPriority() async {
         let q = QueueManager()
@@ -16,9 +87,34 @@ final class HawkPlaybackTests: XCTestCase {
 
         let timeline = await q.fullTimeline
         XCTAssertEqual(timeline.count, 3)
-        XCTAssertEqual(timeline[0].id, "u1")
-        XCTAssertEqual(timeline[0].queueTier, .userQueue)
-        XCTAssertEqual(timeline[1].id, "c1")
+        XCTAssertEqual(timeline[0].id, "c1")
+        XCTAssertEqual(timeline[1].queueTier, .userQueue)
+        XCTAssertEqual(timeline[1].id, "u1")
+        let current = await q.currentSong
+        let next = await q.next()
+        XCTAssertEqual(current?.id, "c1")
+        XCTAssertEqual(next?.id, "u1")
+    }
+
+    func testDuplicateOccurrencesAdvanceAndShufflePreservesCurrent() async {
+        let q = QueueManager()
+        let duplicate = Song(id: "same", title: "Same", artist: "Artist")
+        await q.setContext(songs: [duplicate, duplicate, Song(id: "last", title: "Last", artist: "Artist")])
+        let firstEntry = await q.currentSong?.queueEntryId
+        await q.toggleShuffle()
+        let shuffledCurrent = await q.currentSong
+        let next = await q.next()
+        XCTAssertEqual(shuffledCurrent?.queueEntryId, firstEntry)
+        XCTAssertNotEqual(next?.queueEntryId, firstEntry)
+    }
+
+    func testRemovingCurrentReportsReplacement() async {
+        let q = QueueManager()
+        await q.setContext(songs: [Song(id: "a", title: "A", artist: "A"), Song(id: "b", title: "B", artist: "B")])
+        let entry = await q.currentSong!.queueEntryId
+        let result = await q.removeTrack(entryId: entry)
+        XCTAssertTrue(result.removedCurrentEntry)
+        XCTAssertEqual(result.newCurrentSong?.id, "b")
     }
 
     func testQueueNavigation() async {

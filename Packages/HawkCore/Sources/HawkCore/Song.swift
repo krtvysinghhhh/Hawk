@@ -57,8 +57,8 @@ public struct Song: Identifiable, Codable, Sendable, Hashable {
         self.artists = artists.isEmpty ? [ArtistRef(name: artist)] : artists
         self.albumTitle = albumTitle
         self.albumId = albumId
-        self.duration = duration
-        self.durationText = durationText ?? Song.formatDuration(duration)
+        self.duration = duration.isFinite && duration >= 0 ? duration : 0
+        self.durationText = durationText ?? Song.formatDuration(self.duration)
         self.artworkURL = artworkURL
         self.queueTier = queueTier
         self.queueEntryId = queueEntryId
@@ -114,9 +114,17 @@ public struct Song: Identifiable, Codable, Sendable, Hashable {
     }
 
     /// Extracts version tags such as Live, Remix, Acoustic, Instrumental, Remaster.
+    public func storedLocally(at url: URL, quality: AudioQuality) -> Song {
+        Song(id: id, title: title, artist: artist, artists: artists, albumTitle: albumTitle,
+             albumId: albumId, duration: duration, durationText: durationText, artworkURL: artworkURL,
+             queueTier: queueTier, queueEntryId: queueEntryId, localFileURL: url, sourceQuality: quality,
+             isVideo: isVideo, isLiked: isLiked, isrc: isrc, mediaUri: mediaUri, sourceId: sourceId,
+             version: version, providerIdentifiers: providerIdentifiers, explicitStatus: explicitStatus, dateAdded: dateAdded)
+    }
+
     public static func extractVersion(from text: String) -> String? {
         let lower = text.lowercased()
-        if lower.contains("live") { return "Live" }
+        if lower.range(of: "\\blive\\b", options: .regularExpression) != nil { return "Live" }
         if lower.contains("remix") { return "Remix" }
         if lower.contains("acoustic") { return "Acoustic" }
         if lower.contains("instrumental") { return "Instrumental" }
@@ -152,8 +160,8 @@ public struct Song: Identifiable, Codable, Sendable, Hashable {
 
     /// Formats a time interval in seconds into mm:ss or hh:mm:ss string.
     public static func formatDuration(_ duration: TimeInterval) -> String {
-        guard duration > 0 && !duration.isNaN else { return "--:--" }
-        let totalSeconds = Int(duration)
+        guard duration.isFinite && duration > 0 else { return "--:--" }
+        let totalSeconds = Int(min(duration, 315_576_000))
         let hours = totalSeconds / 3600
         let minutes = (totalSeconds % 3600) / 60
         let seconds = totalSeconds % 60

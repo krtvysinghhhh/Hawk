@@ -83,6 +83,7 @@ public final class EqualizerManager {
     public var isEnabled: Bool = false {
         didSet {
             UserDefaults.standard.set(isEnabled, forKey: "hawk_eq_enabled")
+            EqualizerParameters.shared.update(enabled: isEnabled, gains: customGains)
         }
     }
 
@@ -135,6 +136,7 @@ public final class EqualizerManager {
     }
 
     private func rebuildFilters(sampleRate: Float = 44100.0) {
+        EqualizerParameters.shared.update(enabled: isEnabled, gains: customGains)
         self.lastSampleRate = sampleRate
         for i in 0..<10 {
             filters[i].configurePeaking(

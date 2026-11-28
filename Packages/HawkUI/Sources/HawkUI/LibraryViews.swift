@@ -6,6 +6,14 @@ import HawkSources
 import HawkLyrics
 import HawkStats
 
+private struct PlaylistExportDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.json] }
+    var data: Data
+    init(data: Data = Data()) { self.data = data }
+    init(configuration: ReadConfiguration) throws { data = configuration.file.regularFileContents ?? Data() }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper { FileWrapper(regularFileWithContents: data) }
+}
+
 // MARK: - Favorites View
 public struct FavoritesView: View {
     @State private var favorites: Playlist = Playlist.favoritesPlaylist()
@@ -45,7 +53,8 @@ public struct FavoritesView: View {
                         Task {
                             for index in indexSet {
                                 let song = favorites.songs[index]
-                                await PlaylistStore.shared.removeSong(from: Playlist.favoritesId, songId: song.id)
+                                do { try await PlaylistStore.shared.removeSong(from: Playlist.favoritesId, songId: song.id) }
+                                catch { coordinator.errorMessage = error.localizedDescription }
                             }
                             favorites = await PlaylistStore.shared.getFavorites()
                         }
@@ -102,7 +111,8 @@ public struct PlaylistsView: View {
                         for index in indexSet {
                             let p = playlists[index]
                             if !p.isFavorites {
-                                await PlaylistStore.shared.deletePlaylist(id: p.id)
+                                do { try await PlaylistStore.shared.deletePlaylist(id: p.id) }
+                                catch { PlaybackCoordinator.shared.errorMessage = error.localizedDescription }
                             }
                         }
                         playlists = await PlaylistStore.shared.getAllPlaylists()
@@ -152,7 +162,8 @@ public struct PlaylistsView: View {
                         Button {
                             guard !newPlaylistTitle.trimmingCharacters(in: .whitespaces).isEmpty else { return }
                             Task {
-                                _ = await PlaylistStore.shared.createPlaylist(title: newPlaylistTitle)
+                                do { _ = try await PlaylistStore.shared.createPlaylist(title: newPlaylistTitle) }
+                                catch { PlaybackCoordinator.shared.errorMessage = error.localizedDescription }
                                 playlists = await PlaylistStore.shared.getAllPlaylists()
                                 newPlaylistTitle = ""
                                 showCreateSheet = false
@@ -241,6 +252,7 @@ public struct PlaylistDetailView: View {
 
 // MARK: - Downloads View
 public struct DownloadsView: View {
+    @State private var activities: [DownloadActivity] = []
     @State private var downloadedSongs: [Song] = []
     @State private var totalSizeMB: Double = 0.0
     private var coordinator = PlaybackCoordinator.shared
@@ -271,7 +283,32 @@ public struct DownloadsView: View {
                 .padding(.horizontal)
                 .padding(.vertical, 8)
 
-                if downloadedSongs.isEmpty {
+                ForEach(activities) { activity in
+                    HStack {
+                        Text(activity.song.title).font(.body).lineLimit(1)
+                        Spacer()
+                        if case .downloading(let progress) = activity.state {
+                            ProgressView(value: progress).frame(width: 60)
+                            Button("Pause") { Task { await DownloadManager.shared.pause(songId: activity.id) } }
+                        } else if activity.state.isPaused {
+                            Button("Resume") {
+                                Task {
+                                    do { try await DownloadManager.shared.resume(song: activity.song) }
+                                    catch { coordinator.errorMessage = error.localizedDescription }
+                                }
+                            }
+                        } else if case .failed(let message) = activity.state {
+                            Button("Retry") {
+                                Task {
+                                    do { try await DownloadManager.shared.retry(song: activity.song) }
+                                    catch { coordinator.errorMessage = error.localizedDescription }
+                                }
+                            }.accessibilityHint(message)
+                        }
+                        Button("Cancel") { Task { await DownloadManager.shared.cancel(songId: activity.id) } }
+                    }.padding(.horizontal)
+                }
+                if downloadedSongs.isEmpty && activities.isEmpty {
                     Spacer()
                     VStack(spacing: 12) {
                         Image(systemName: "arrow.down.circle")
@@ -301,9 +338,16 @@ public struct DownloadsView: View {
         }
         .navigationTitle("Downloaded")
         .task {
-            downloadedSongs = await DownloadManager.shared.getDownloadedSongs()
-            let bytes = await DownloadManager.shared.totalDownloadedBytes()
-            totalSizeMB = Double(bytes) / (1024 * 1024)
+            var previousCount = -1
+            while !Task.isCancelled {
+                downloadedSongs = await DownloadManager.shared.getDownloadedSongs()
+                activities = await DownloadManager.shared.getActivities()
+                if previousCount != downloadedSongs.count {
+                    totalSizeMB = Double(await DownloadManager.shared.totalDownloadedBytes()) / (1024 * 1024)
+                    previousCount = downloadedSongs.count
+                }
+                do { try await Task.sleep(for: .seconds(1)) } catch { break }
+            }
         }
     }
 }
@@ -312,6 +356,7 @@ public struct DownloadsView: View {
 public struct LocalFilesView: View {
     @State private var localTracks: [Song] = []
     @State private var showFilePicker = false
+    @State private var importError: String?
     @State private var isLoading = true
     private let localSource = LocalLibrarySource()
     private var coordinator = PlaybackCoordinator.shared
@@ -379,19 +424,36 @@ public struct LocalFilesView: View {
         ) { result in
             switch result {
             case .success(let urls):
-                let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
-                let localDir = docs.appendingPathComponent("LocalMusic", isDirectory: true)
-                try? FileManager.default.createDirectory(at: localDir, withIntermediateDirectories: true)
-
-                for url in urls {
-                    guard url.startAccessingSecurityScopedResource() else { continue }
-                    defer { url.stopAccessingSecurityScopedResource() }
-                    let dest = localDir.appendingPathComponent(url.lastPathComponent)
-                    try? FileManager.default.removeItem(at: dest)
-                    try? FileManager.default.copyItem(at: url, to: dest)
-                }
                 Task {
-                    localTracks = await localSource.scanLocalTracks()
+                    do {
+                        try await Task.detached(priority: .userInitiated) {
+                            let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
+                            let localDir = docs.appendingPathComponent("LocalMusic", isDirectory: true)
+                            try FileManager.default.createDirectory(at: localDir, withIntermediateDirectories: true)
+                            for url in urls {
+                                guard url.startAccessingSecurityScopedResource() else {
+                                    throw HawkError.storageError("Access to \(url.lastPathComponent) was denied")
+                                }
+                                defer { url.stopAccessingSecurityScopedResource() }
+                                let safeName = "\(UUID().uuidString)-\(url.lastPathComponent)"
+                                let destination = localDir.appendingPathComponent(safeName)
+                                let staging = destination.appendingPathExtension("importing")
+                                do {
+                                    try FileManager.default.copyItem(at: url, to: staging)
+                                    guard (try staging.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) > 0 else {
+                                        throw HawkError.storageError("Imported file is empty")
+                                    }
+                                    try FileManager.default.moveItem(at: staging, to: destination)
+                                } catch {
+                                    try? FileManager.default.removeItem(at: staging)
+                                    throw error
+                                }
+                            }
+                        }.value
+                        localTracks = await localSource.scanLocalTracks()
+                    } catch {
+                        importError = error.localizedDescription
+                    }
                 }
             case .failure(let error):
                 print("Failed to import files: \(error)")
@@ -401,6 +463,9 @@ public struct LocalFilesView: View {
             localTracks = await localSource.scanLocalTracks()
             isLoading = false
         }
+        .alert("Import Failed", isPresented: Binding(get: { importError != nil }, set: { if !$0 { importError = nil } })) {
+            Button("OK", role: .cancel) { importError = nil }
+        } message: { Text(importError ?? "Unknown import error") }
     }
 }
 
@@ -415,11 +480,15 @@ public struct SettingsView: View {
     @State private var selectedPreset: EqualizerPreset = EqualizerManager.shared.currentPreset
     @State private var customGains: [Float] = EqualizerManager.shared.customGains
     @State private var cacheSizeMB: Double = 0.0
+    @State private var confirmClearDownloads = false
     @State private var downloadSizeMB: Double = 0.0
     @State private var showCacheClearedAlert = false
     @State private var showResetEQAlert = false
     @State private var showExportAlert = false
     @State private var exportMessage = ""
+    @State private var exportDocument = PlaylistExportDocument()
+    @State private var showFileExporter = false
+    @State private var exportPlaylists: [Playlist] = []
 
     public init() {}
 
@@ -473,7 +542,7 @@ public struct SettingsView: View {
                     Picker(selection: $audioQualityRaw) {
                         Text("Data Saver (96 kbps)").tag(AudioQuality.low.rawValue)
                         Text("Standard (160 kbps)").tag(AudioQuality.standard.rawValue)
-                        Text("High (320 kbps AAC)").tag(AudioQuality.high.rawValue)
+                        Text("High (up to 320 kbps)").tag(AudioQuality.high.rawValue)
                         Text("Lossless (FLAC/ALAC)").tag(AudioQuality.lossless.rawValue)
                     } label: {
                         Label("Streaming Quality", systemImage: "waveform.badge.magnifyingglass")
@@ -503,6 +572,9 @@ public struct SettingsView: View {
                         Label("Gapless Transitions", systemImage: "arrow.right.to.line")
                     }
                     .tint(HawkTheme.primaryAccent)
+                    Text("Gapless playback applies when crossfade is set to 0 seconds.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
 
                 // MARK: 3. Audio Equalizer
@@ -584,9 +656,14 @@ public struct SettingsView: View {
                         Text(String(format: "%.1f MB", downloadSizeMB))
                             .foregroundColor(HawkTheme.textSecondary)
                     }
-                    Button("Clear All Downloads", role: .destructive) {
+                    Button("Clear All Downloads", role: .destructive) { confirmClearDownloads = true }
+                        .disabled(downloadSizeMB <= 0)
+                }
+                .confirmationDialog("Remove all offline downloads?", isPresented: $confirmClearDownloads) {
+                    Button("Remove Downloads", role: .destructive) {
                         Task {
-                            await DownloadManager.shared.clearAllDownloads()
+                            do { try await DownloadManager.shared.clearAllDownloads() }
+                            catch { PlaybackCoordinator.shared.errorMessage = error.localizedDescription }
                             updateSizes()
                         }
                     }
@@ -594,20 +671,20 @@ public struct SettingsView: View {
 
                 // MARK: 6. Library & Playlists
                 Section(header: Text("Library & Playlists").foregroundColor(HawkTheme.textSecondary)) {
-                    Button {
-                        Task {
-                            let playlists = await PlaylistStore.shared.getAllPlaylists()
-                            if let first = playlists.first {
-                                let m3u = UniversalPlaylistImporter.exportToM3U8(playlist: first)
-                                exportMessage = "Exported '\(first.title)' with \(first.songs.count) tracks in M3U8 format (\(m3u.count) bytes)."
-                                showExportAlert = true
-                            } else {
-                                exportMessage = "No custom playlists found to export."
-                                showExportAlert = true
+                    Menu {
+                        ForEach(exportPlaylists) { playlist in
+                            Button(playlist.title) {
+                                do {
+                                    exportDocument = PlaylistExportDocument(data: try UniversalPlaylistImporter.exportToJSON(playlist: playlist))
+                                    showFileExporter = true
+                                } catch {
+                                    exportMessage = error.localizedDescription
+                                    showExportAlert = true
+                                }
                             }
                         }
                     } label: {
-                        Label("Export Playlists (M3U8)", systemImage: "square.and.arrow.up")
+                        Label("Export Playlist (HAWK JSON)", systemImage: "square.and.arrow.up")
                     }
                     .foregroundColor(HawkTheme.primaryAccent)
                 }
@@ -617,7 +694,7 @@ public struct SettingsView: View {
                     HStack {
                         Label("Network & Lyrics Cache", systemImage: "arrow.triangle.2.circlepath")
                         Spacer()
-                        Text(String(format: "%.1f MB", cacheSizeMB))
+                        Text(String(format: "%.1f MB network", cacheSizeMB))
                             .foregroundColor(HawkTheme.textSecondary)
                     }
 
@@ -636,7 +713,7 @@ public struct SettingsView: View {
                 // MARK: 8. About HAWK
                 Section(header: Text("About HAWK").foregroundColor(HawkTheme.textSecondary)) {
                     HStack(spacing: 14) {
-                        Image("hawk-logo", bundle: .main)
+                        Image(systemName: "bird.fill")
                             .resizable()
                             .aspectRatio(contentMode: .fit)
                             .frame(width: 48, height: 48)
@@ -666,14 +743,14 @@ public struct SettingsView: View {
                     HStack {
                         Text("Version")
                         Spacer()
-                        Text("1.4.0 (Build 6)")
+                        Text("\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—") (Build \(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"))")
                             .foregroundColor(HawkTheme.textSecondary)
                     }
 
                     HStack {
                         Text("Repository")
                         Spacer()
-                        Link("github.com/krtvysinghhhh/Hawk", destination: URL(string: "https://github.com/krtvysinghhhh/Hawk")!)
+                        Link("View on GitHub", destination: URL(string: "https://github.com/krtvysinghhhh/Hawk")!)
                             .font(.subheadline)
                             .foregroundColor(HawkTheme.primaryAccent)
                     }
@@ -698,11 +775,36 @@ public struct SettingsView: View {
                         Text("GPLv3 / Independent")
                             .foregroundColor(HawkTheme.textSecondary)
                     }
+
+                    NavigationLink("Privacy & Data") {
+                        PrivacyInformationView()
+                    }
+                    NavigationLink("GNU GPLv3 License") {
+                        ScrollView {
+                            Text(Bundle.main.url(forResource: "GPLv3", withExtension: "txt").flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? "See LICENSE in the project repository.")
+                                .font(.caption.monospaced()).textSelection(.enabled).padding()
+                        }.navigationTitle("GNU GPLv3")
+                    }
+                    NavigationLink("Third-Party Notices") {
+                        ScrollView {
+                            Text(Bundle.main.url(forResource: "ThirdPartyNotices", withExtension: "txt").flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? "See THIRD_PARTY_NOTICES.md in the project repository.")
+                                .font(.body).textSelection(.enabled).padding()
+                        }.navigationTitle("Notices")
+                    }
                 }
             }
             .scrollContentBackground(.hidden)
         }
         .navigationTitle("Settings")
+        .fileExporter(isPresented: $showFileExporter, document: exportDocument, contentType: .json, defaultFilename: "HAWK-Playlist") { result in
+            if case .failure(let error) = result {
+                exportMessage = error.localizedDescription
+                showExportAlert = true
+            }
+        }
+        .onChange(of: lyricsOffset) { _, offset in
+            Task { await LyricsEngine.shared.setDefaultOffset(offset / 1000) }
+        }
         .alert("Cache Cleared", isPresented: $showCacheClearedAlert) {
             Button("OK", role: .cancel) {}
         } message: {
@@ -714,6 +816,7 @@ public struct SettingsView: View {
             Text(exportMessage)
         }
         .task {
+            exportPlaylists = await PlaylistStore.shared.getAllPlaylists()
             updateSizes()
             await LyricsEngine.shared.setDefaultOffset(lyricsOffset / 1000.0)
             let cross = await HawkAudioEngine.shared.crossfadeDuration
@@ -734,6 +837,31 @@ public struct SettingsView: View {
         let freqs = ["32 Hz", "64 Hz", "125 Hz", "250 Hz", "500 Hz", "1 kHz", "2 kHz", "4 kHz", "8 kHz", "16 kHz"]
         guard index >= 0 && index < freqs.count else { return "" }
         return freqs[index]
+    }
+}
+
+public struct PrivacyInformationView: View {
+    public init() {}
+
+    public var body: some View {
+        List {
+            Section("Data stored on this device") {
+                Text("HAWK stores playlists, favorites, listening statistics, settings, imported audio, downloads, and cached artwork or lyrics locally on your device.")
+                Text("Google access credentials are stored in Apple Keychain with this-device-only protection. Disconnecting requests deletion of those credentials.")
+            }
+            Section("Network services") {
+                Text("When you search, play, import, synchronize, or fetch lyrics or artwork, HAWK sends the necessary request data to the selected music provider, Google APIs, or the host of the URL you supplied. Those services apply their own privacy policies.")
+                Text("HAWK does not include advertising SDKs, cross-app tracking, or a developer-operated analytics service in this build.")
+            }
+            Section("Your controls") {
+                Text("You can disconnect Google in Settings, clear network and lyrics caches, delete downloaded or imported files, remove playlists, and clear listening history.")
+            }
+            Section("Important") {
+                Link("Privacy policy and project contact", destination: URL(string: "https://github.com/krtvysinghhhh/Hawk/blob/main/PRIVACY.md")!)
+                Text("Last updated 27 November 2026. Third-party providers may retain network request data under their own policies.")
+            }
+        }
+        .navigationTitle("Privacy & Data")
     }
 }
 
@@ -786,9 +914,11 @@ public struct SongRowView: View {
 
             Spacer()
 
-            Text(song.formattedDuration)
-                .font(.system(size: 13, design: .monospaced))
-                .foregroundColor(HawkTheme.textTertiary)
+            if song.duration.isFinite && song.duration > 0 {
+                Text(song.formattedDuration)
+                    .font(.caption.monospacedDigit())
+                    .foregroundColor(HawkTheme.textTertiary)
+            }
         }
         .padding(.vertical, 2)
     }
@@ -808,11 +938,17 @@ public struct SongRowView: View {
 // MARK: - Library Aggregator Service
 public actor LibraryAggregator {
     public static let shared = LibraryAggregator()
+    private var cachedSongs: [Song]?
+    private var cachedRevisions: (UInt64, UInt64)?
+    private var lastScan = Date.distantPast
 
     public func allLibrarySongs() async -> [Song] {
+        let playlistRevision = await PlaylistStore.shared.revision
+        let downloadRevision = await DownloadManager.shared.revision
+        if let cachedSongs, let cachedRevisions,
+           cachedRevisions.0 == playlistRevision, cachedRevisions.1 == downloadRevision,
+           Date().timeIntervalSince(lastScan) < 5 { return cachedSongs }
         var collected: [Song] = []
-        let favs = await PlaylistStore.shared.getFavorites().songs
-        collected.append(contentsOf: favs)
         for p in await PlaylistStore.shared.getAllPlaylists() {
             collected.append(contentsOf: p.songs)
         }
@@ -820,7 +956,11 @@ public actor LibraryAggregator {
         collected.append(contentsOf: downloads)
         let locals = await LocalLibrarySource().scanLocalTracks()
         collected.append(contentsOf: locals)
-        return TrackDeduplicator.deduplicate(collected)
+        let songs = TrackDeduplicator.deduplicate(collected)
+        cachedSongs = songs
+        cachedRevisions = (playlistRevision, downloadRevision)
+        lastScan = Date()
+        return songs
     }
 }
 
@@ -1013,7 +1153,7 @@ public struct ArtistDetailView: View {
         .navigationTitle(artistName)
         .task {
             let all = await LibraryAggregator.shared.allLibrarySongs()
-            songs = all.filter { $0.artist.localizedCaseInsensitiveContains(artistName) }
+            songs = all.filter { $0.artist.compare(artistName, options: .caseInsensitive) == .orderedSame }
         }
     }
 }
@@ -1021,7 +1161,7 @@ public struct ArtistDetailView: View {
 // MARK: - Albums View
 public struct AlbumsView: View {
     public struct AlbumItem: Identifiable {
-        public var id: String { title }
+        public var id: String { (tracks.first?.albumId ?? artist) + "|" + title }
         public let title: String
         public let artist: String
         public let artworkURL: URL?
@@ -1089,12 +1229,12 @@ public struct AlbumsView: View {
             let all = await LibraryAggregator.shared.allLibrarySongs()
             var grouped: [String: [Song]] = [:]
             for s in all {
-                let key = s.albumTitle ?? s.title
+                let key = (s.albumId ?? s.artist.lowercased()) + "|" + (s.albumTitle ?? s.title)
                 grouped[key, default: []].append(s)
             }
-            albums = grouped.map { title, tracks in
+            albums = grouped.map { _, tracks in
                 AlbumItem(
-                    title: title,
+                    title: tracks.first?.albumTitle ?? tracks.first?.title ?? "Unknown Album",
                     artist: tracks.first?.artist ?? "Various Artists",
                     artworkURL: tracks.first?.artworkURL,
                     tracks: tracks

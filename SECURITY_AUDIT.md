@@ -1,5 +1,7 @@
 # PROJECT HAWK — SECURITY ENGINEERING & THREAT MODEL
 
+> Validation update, 27 November 2026: historical implementation and test claims in this document are superseded by [REMEDIATION_STATUS.md](REMEDIATION_STATUS.md) and [AUDIT_REPORT.md](AUDIT_REPORT.md). Package tests and compilation do not establish signed-distribution, live-account, physical-device, or CarPlay readiness.
+
 **Document ID:** HAWK-DOC-M1-005  
 **Project:** HAWK (Native iOS Music Application)  
 **Security Posture:** Local-First, Zero Telemetry, Hardware-Backed Secure Storage  

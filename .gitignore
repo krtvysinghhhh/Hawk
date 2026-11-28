@@ -26,6 +26,7 @@ local.properties
 
 # IPA & Release Outputs
 *.ipa
+HAWK-release.*/
 *.xcarchive
 *.dSYM.zip
 *.dSYM

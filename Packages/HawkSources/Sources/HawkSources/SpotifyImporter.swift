@@ -40,7 +40,7 @@ public enum SpotifyImporter {
 
         guard let url = URL(string: trimmed),
               let host = url.host,
-              host.contains("spotify.com") else { return nil }
+              host == "open.spotify.com" else { return nil }
 
         let components = url.pathComponents
         if let idx = components.firstIndex(of: "playlist"), idx + 1 < components.count {
@@ -129,7 +129,7 @@ public enum SpotifyImporter {
                 }
             }
 
-            if let best = bestCandidate, highestScore >= 0.5 {
+            if let best = bestCandidate, highestScore >= TrackMatcher.confidenceThreshold {
                 resolvedSongs.append(best)
             }
         }

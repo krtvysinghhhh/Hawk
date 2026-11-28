@@ -42,6 +42,7 @@ public final class PlaybackCoordinator {
     private var pollTask: Task<Void, Never>?
     private var playbackTask: Task<Void, Never>?
     private var navigationRequestId: UInt64 = 0
+    private var lastPresentedEngineError: String?
 
     public init() {
         startPolling()
@@ -68,6 +69,14 @@ public final class PlaybackCoordinator {
 
     private func setupTrackFinishedCallback() {
         Task { [weak self] in
+            await HawkAudioEngine.shared.setGaplessAdvanceHandler { [weak self] song in
+                await MainActor.run {
+                    self?.currentSong = song
+                    self?.currentTime = 0
+                    self?.duration = song.duration
+                    self?.playbackState = .playing(song)
+                }
+            }
             await HawkAudioEngine.shared.setOnTrackFinished { [weak self] in
                 Task { @MainActor [weak self] in
                     self?.next(isAutoAdvance: true)
@@ -82,34 +91,36 @@ public final class PlaybackCoordinator {
                 // High-fidelity 20Hz polling (50ms) for ultra-responsive scrubber and live lyrics tracking
                 try? await Task.sleep(nanoseconds: 50_000_000)
                 guard let self = self else { continue }
+                await HawkAudioEngine.shared.refreshPlaybackState()
                 let state = await HawkAudioEngine.shared.playbackState
 
                 // Consistent atomic state: only sync playbackState if state song matches currentSong or coordinator is idle
                 if let stateSong = state.currentSong {
-                    if stateSong.id == self.currentSong?.id {
+                    if stateSong.queueEntryId == self.currentSong?.queueEntryId {
                         self.playbackState = state
                     }
                 } else if self.currentSong == nil {
                     self.playbackState = state
                 }
 
-                if let err = state.errorMessage {
+                if let err = state.errorMessage, err != self.lastPresentedEngineError {
                     self.errorMessage = err
+                    self.lastPresentedEngineError = err
                 }
 
                 let time = await HawkAudioEngine.shared.currentTime()
-                if !time.isNaN && time >= 0 {
+                if time.isFinite && time >= 0 {
                     self.currentTime = time
                 }
 
                 let dur = await HawkAudioEngine.shared.currentDuration()
-                if !dur.isNaN && dur > 0 {
+                if dur.isFinite && dur > 0 {
                     self.duration = dur
                 }
 
                 // Feed wall-clock listening sampler
                 if let song = self.currentSong {
-                    await ListeningStatsRecorder.shared.onSample(song: song, isPlaying: self.isPlaying)
+                    await ListeningStatsRecorder.shared.onSample(song: song, isPlaying: self.isPlaying, playbackPosition: self.currentTime)
                 }
             }
         }
@@ -126,6 +137,7 @@ public final class PlaybackCoordinator {
         self.currentTime = 0.0
         self.duration = song.duration
         self.errorMessage = nil
+        self.lastPresentedEngineError = nil
 
         playbackTask = Task { [weak self] in
             guard let self = self else { return }
@@ -135,7 +147,7 @@ public final class PlaybackCoordinator {
                 await QueueManager.shared.setContext(songs: context, startAt: startIndex)
             } else {
                 let currentQueue = await QueueManager.shared.fullTimeline
-                if let idx = currentQueue.firstIndex(where: { $0.id == song.id }) {
+                if let idx = currentQueue.firstIndex(where: { $0.queueEntryId == song.queueEntryId }) {
                     _ = await QueueManager.shared.jumpTo(index: idx)
                 } else {
                     await QueueManager.shared.setContext(songs: [song], startAt: 0)
@@ -152,7 +164,10 @@ public final class PlaybackCoordinator {
             self.isFavorite = await PlaylistStore.shared.isFavorite(songId: song.id)
 
             do {
-                try await HawkAudioEngine.shared.play(song: song, isAutoAdvance: isAutoAdvance)
+                guard !Task.isCancelled, thisReqId == self.navigationRequestId,
+                      let selected = await QueueManager.shared.currentSong else { return }
+                self.currentSong = selected
+                try await HawkAudioEngine.shared.play(song: selected, isAutoAdvance: isAutoAdvance)
             } catch {
                 if !Task.isCancelled && thisReqId == self.navigationRequestId {
                     self.errorMessage = error.localizedDescription
@@ -163,15 +178,19 @@ public final class PlaybackCoordinator {
     }
 
     public func togglePlayPause() {
-        if isPlaying {
+        if isPlaying || isBuffering {
+            playbackTask?.cancel()
+            navigationRequestId &+= 1
             Task {
                 await HawkAudioEngine.shared.pause()
                 self.playbackState = .paused(currentSong ?? Song(id: "", title: "", artist: ""))
             }
         } else {
+            guard let song = currentSong else { return }
             Task {
-                await HawkAudioEngine.shared.resume()
-                self.playbackState = .playing(currentSong ?? Song(id: "", title: "", artist: ""))
+                if await HawkAudioEngine.shared.hasPreparedCurrentItem {
+                    await HawkAudioEngine.shared.resume()
+                } else { self.play(song: song) }
             }
         }
     }
@@ -229,6 +248,7 @@ public final class PlaybackCoordinator {
     public func toggleShuffle() {
         Task {
             await QueueManager.shared.toggleShuffle()
+            await HawkAudioEngine.shared.queueDidChange()
             self.isShuffleActive = await QueueManager.shared.isShuffleActive
             self.queue = await QueueManager.shared.fullTimeline
         }
@@ -237,14 +257,15 @@ public final class PlaybackCoordinator {
     public func toggleFavorite() {
         guard let song = currentSong else { return }
         Task {
-            let fav = await PlaylistStore.shared.toggleFavorite(song: song)
-            self.isFavorite = fav
+            do { self.isFavorite = try await PlaylistStore.shared.toggleFavorite(song: song) }
+            catch { self.errorMessage = error.localizedDescription }
         }
     }
 
     public func playNext(song: Song) {
         Task {
             await QueueManager.shared.playNext(song: song)
+            await HawkAudioEngine.shared.queueDidChange()
             self.queue = await QueueManager.shared.fullTimeline
         }
     }
@@ -252,14 +273,26 @@ public final class PlaybackCoordinator {
     public func addToQueue(song: Song) {
         Task {
             await QueueManager.shared.addToQueue(song: song)
+            await HawkAudioEngine.shared.queueDidChange()
             self.queue = await QueueManager.shared.fullTimeline
         }
     }
 
     public func removeFromQueue(entryId: UUID) {
         Task {
-            await QueueManager.shared.removeTrack(entryId: entryId)
+            let result = await QueueManager.shared.removeTrack(entryId: entryId)
             self.queue = await QueueManager.shared.fullTimeline
+            if result.removedCurrentEntry {
+                if let replacement = result.newCurrentSong {
+                    self.play(song: replacement)
+                } else {
+                    await HawkAudioEngine.shared.pause()
+                    self.currentSong = nil
+                    self.playbackState = .idle
+                }
+            } else {
+                await HawkAudioEngine.shared.queueDidChange()
+            }
         }
     }
 }
