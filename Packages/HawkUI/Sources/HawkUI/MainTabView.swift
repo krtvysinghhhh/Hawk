@@ -567,6 +567,12 @@ struct GenreDetailView: View {
     @State private var isLoading = true
     private var coordinator = PlaybackCoordinator.shared
 
+    init(title: String, searchQuery: String, accentColor: Color) {
+        self.title = title
+        self.searchQuery = searchQuery
+        self.accentColor = accentColor
+    }
+
     var body: some View {
         ZStack {
             HawkTheme.darkBackground.ignoresSafeArea()

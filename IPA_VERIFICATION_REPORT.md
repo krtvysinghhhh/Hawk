@@ -4,7 +4,7 @@ Checked 28 November 2026 on macOS with Xcode 27.2. The release asset is an unsig
 
 | Check | Result |
 | --- | --- |
-| Download identity | `HAWK.ipa`, 2,101,617 bytes. SHA-256 `a83a0300ed74f24c5790409f98bb0a9c818051ddbd943dc2e2c86c91de3961ca`. |
+| Download identity | `HAWK.ipa`, 2,101,734 bytes. SHA-256 `169a825d9196546afa64bf2587794b9f23dc82d2c026c89e75d3e7f42e6947a5`. |
 | Bundle and executable | `Payload/HAWK.app/HAWK` is an executable arm64 Mach-O for iOS with minimum version 17.0. Bundle ID `com.hawk.music`, app version 1.4.0, build 7. |
 | Archive contents | ZIP integrity passed. Archive paths stayed under Payload, entries were unique, and the executable permission was set. The bundle includes compiled assets, icons, privacy manifest, license and third-party notices. |
 | Source comparison | The bundled privacy manifest, notices, license and both logo PNGs matched the source bytes. The bundle metadata matched the project plist after build settings were resolved. |
