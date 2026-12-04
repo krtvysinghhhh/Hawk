@@ -18,7 +18,7 @@ public struct ConnectedLibrariesSettingsView: View {
                     Spacer()
                     Text(google.isConnected ? "Connected" : "Not connected")
                         .font(.caption)
-                        .foregroundStyle(google.isConnected ? .green : .secondary)
+                        .foregroundColor(google.isConnected ? .green : HawkTheme.textSecondary)
                 }
                 if google.isConnected {
                     Toggle("Automatic refresh", isOn: $autoSync)

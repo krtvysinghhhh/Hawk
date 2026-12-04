@@ -1,5 +1,14 @@
 # HAWK 1.5 Performance Report
 
+## Build 10 design impact
+
+- Provider pages are staged in memory and written once per complete authoritative account snapshot.
+- Concurrent refreshes coalesce per account; stale writes are rejected after account changes.
+- Foreground auto-sync is freshness-gated at six hours; iOS background refresh is opportunistic.
+- HAWK recommendation ranking is on-device and bounded to the current local signal set.
+
+Initial/import refresh time, request count, memory, CPU, launch/search latency and responsiveness while syncing remain **not tested** until the checksum-verified candidate runs on the physical iPhone 12 with valid Instruments access.
+
 ## Build 9 impact
 
 Typed provider-error classification is constant-time and does not retain response bodies. Malformed payloads now fail immediately after bounded network collection instead of silently entering the empty-result UI. No new device timing, memory, CPU, energy or endurance measurement is claimed from the Linux implementation workspace.

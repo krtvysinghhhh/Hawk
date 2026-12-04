@@ -2,9 +2,9 @@
 
 HAWK is a SwiftUI music player for iPhone and iPad running iOS 17 or later. It brings local music, playlists, online search and playback into one library. Google account sync is optional.
 
-## HAWK 1.5.1 release candidate
+## HAWK 1.6.0 release candidate
 
-Build 9 retains Build 8 playback restoration and offline-library work while adding typed provider-search failures. CI produces an unsigned SideStore-ready IPA after every verified commit. [Release notes](RELEASE_NOTES.md) · [SideStore guide](SIDESTORE_GUIDE.md)
+Build 10 adds Connected Libraries, official YouTube account import, transactional provider snapshots and on-device HAWK recommendations. Spotify account sync remains disabled pending provider approval. CI produces an unsigned SideStore-ready IPA after every verified commit. [Connected Libraries contract](CONNECTED_LIBRARIES.md) · [Release notes](RELEASE_NOTES.md) · [SideStore guide](SIDESTORE_GUIDE.md)
 
 ## Major features
 
