@@ -149,4 +149,14 @@ final class ConnectedLibrariesTests: XCTestCase {
         let value = await store.collections(for: account)[0].occurrences[0]
         XCTAssertFalse(value.isAvailable)
     }
+
+    @MainActor
+    func testLikedMusicRequestUsesValidYouTubeParameterCombination() throws {
+        let url = try XCTUnwrap(GoogleMusicSyncManager.likedMusicRequestURL(pageToken: "next token"))
+        let items = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+        XCTAssertEqual(items.first(where: { $0.name == "myRating" })?.value, "like")
+        XCTAssertEqual(items.first(where: { $0.name == "maxResults" })?.value, "50")
+        XCTAssertNil(items.first(where: { $0.name == "videoCategoryId" }))
+        XCTAssertEqual(items.first(where: { $0.name == "pageToken" })?.value, "next token")
+    }
 }

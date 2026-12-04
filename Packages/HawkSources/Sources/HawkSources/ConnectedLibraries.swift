@@ -6,6 +6,20 @@ public enum ConnectedLibraryProvider: String, Codable, CaseIterable, Sendable {
     case spotify
 }
 
+public enum ConnectedLibraryReleasePolicy {
+    /// Spotify account sync requires an approved use case/quota mode and is intentionally unavailable in public builds.
+    public static let spotifyAccountSyncEnabled = false
+}
+
+public enum ConnectedLibraryFailure: Error, Equatable, Sendable {
+    case offline
+    case authenticationExpired
+    case accessRestricted
+    case rateLimited(retryAfter: TimeInterval?)
+    case malformedResponse
+    case server(status: Int)
+}
+
 public struct ConnectedLibraryAccount: Codable, Hashable, Sendable {
     public let provider: ConnectedLibraryProvider
     public let stableAccountID: String

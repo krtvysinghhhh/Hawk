@@ -943,11 +943,7 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
 
         repeat {
             pageCount += 1
-            var urlString = "https://www.googleapis.com/youtube/v3/videos?part=snippet,contentDetails&myRating=like&videoCategoryId=10&maxResults=50"
-            if let token = nextPageToken {
-                urlString += "&pageToken=\(token)"
-            }
-            guard let url = URL(string: urlString) else { throw HawkError.networkError("Invalid Google liked-music page URL") }
+            guard let url = Self.likedMusicRequestURL(pageToken: nextPageToken) else { throw HawkError.networkError("Invalid Google liked-music page URL") }
 
             var req = URLRequest(url: url)
             req.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
@@ -984,7 +980,7 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
                     title: title,
                     channelOrArtist: channelTitle,
                     duration: 210,
-                    categoryId: "10"
+                    categoryId: snippet["categoryId"] as? String
                 )
 
                 guard classificationResult.classification.isPlayableSong else {
@@ -1015,6 +1011,18 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
         if nextPageToken != nil { throw HawkError.networkError("Google liked music exceeded the safe pagination ceiling") }
 
         return songs
+    }
+
+    /// `videoCategoryId` is intentionally absent: YouTube only permits that filter with `chart`, not `myRating`.
+    public static func likedMusicRequestURL(pageToken: String?) -> URL? {
+        var components = URLComponents(string: "https://www.googleapis.com/youtube/v3/videos")
+        components?.queryItems = [
+            URLQueryItem(name: "part", value: "snippet,contentDetails"),
+            URLQueryItem(name: "myRating", value: "like"),
+            URLQueryItem(name: "maxResults", value: "50")
+        ]
+        if let pageToken { components?.queryItems?.append(URLQueryItem(name: "pageToken", value: pageToken)) }
+        return components?.url
     }
 
     // MARK: - PKCE Cryptography Helpers (RFC 7636)
