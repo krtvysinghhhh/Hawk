@@ -519,9 +519,9 @@ public struct SettingsView: View {
 
                 // MARK: 2. Integrations
                 Section(header: Text("Integrations").foregroundColor(HawkTheme.textSecondary)) {
-                    NavigationLink(destination: GoogleYouTubeMusicSettingsView()) {
+                    NavigationLink(destination: ConnectedLibrariesSettingsView()) {
                         HStack {
-                            Label("Google / YouTube Music", systemImage: "g.circle.fill")
+                            Label("Connected Libraries", systemImage: "link.circle.fill")
                                 .foregroundColor(HawkTheme.textPrimary)
                             Spacer()
                             if GoogleMusicSyncManager.shared.isConnected {

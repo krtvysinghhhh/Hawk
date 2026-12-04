@@ -25,8 +25,8 @@ targets:
         CFBundleDisplayName: HAWK
         CFBundleName: HAWK
         CFBundleIdentifier: com.hawk.music
-        CFBundleShortVersionString: 1.5.1
-        CFBundleVersion: '9'
+        CFBundleShortVersionString: 1.6.0
+        CFBundleVersion: '10'
         CFBundleURLTypes:
         - CFBundleTypeRole: Editor
           CFBundleURLName: com.hawk.music
@@ -39,6 +39,9 @@ targets:
         LSRequiresIPhoneOS: true
         UIBackgroundModes:
         - audio
+        - fetch
+        BGTaskSchedulerPermittedIdentifiers:
+        - com.hawk.music.connected-libraries-refresh
         UILaunchScreen: {}
         UIRequiredDeviceCapabilities:
         - arm64

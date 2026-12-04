@@ -5,6 +5,7 @@ import HawkPlayback
 import HawkStats
 import HawkSources
 import UIKit
+import BackgroundTasks
 
 @MainActor private final class BackgroundCompletion {
     private var action: (() -> Void)?
@@ -13,6 +14,25 @@ import UIKit
 }
 
 @MainActor final class HawkApplicationDelegate: NSObject, UIApplicationDelegate {
+    private static let connectedLibrariesRefresh = "com.hawk.music.connected-libraries-refresh"
+
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.connectedLibrariesRefresh, using: nil) { task in
+            guard let refreshTask = task as? BGAppRefreshTask else { task.setTaskCompleted(success: false); return }
+            Task { @MainActor in
+                await GoogleMusicSyncManager.shared.refreshIfStale()
+                refreshTask.setTaskCompleted(success: true)
+            }
+        }
+        return true
+    }
+
+    func applicationDidEnterBackground(_ application: UIApplication) {
+        let request = BGAppRefreshTaskRequest(identifier: Self.connectedLibrariesRefresh)
+        request.earliestBeginDate = Date(timeIntervalSinceNow: 60 * 60)
+        try? BGTaskScheduler.shared.submit(request)
+    }
+
     func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
                      completionHandler: @escaping () -> Void) {
         let completion = BackgroundCompletion(completionHandler)
@@ -49,6 +69,9 @@ struct HawkApp: App {
                     _ = url
                 }
                 .onChange(of: scenePhase) { _, phase in
+                    if phase == .active {
+                        Task { await GoogleMusicSyncManager.shared.refreshIfStale() }
+                    }
                     if phase != .active {
                         Task {
                             await PlaybackCoordinator.shared.persistSession()

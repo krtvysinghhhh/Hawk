@@ -1,5 +1,11 @@
 # HAWK 1.5 verification status
 
+## Build 10 Connected Libraries candidate
+
+Deterministic Connected Libraries tests were added for multi-page publication, rollback after partial failure, duplicate/order retention, idempotency, account isolation, scoped disconnect cleanup, late-response rejection, non-authoritative/cursor-loop rejection, unavailable-entry persistence, valid YouTube likes parameters, typed HTTP/offline failures and recommendation diversity/hiding. Exact compiled totals remain pending candidate CI.
+
+Physical-device, simulator, live OAuth, upstream mutation, background scheduling, accessibility and performance checks are not claimed in this implementation environment.
+
 ## Build 9 change verification
 
 Source inspection confirmed that malformed HTTP-200 provider payloads were returned as empty arrays by both search parsers. This suppressed parsing failures and made them indistinguishable from valid no-result responses. Build 9 changes the parsers to throw typed decode failures and presents classified provider errors without logging payloads, credentials or tokens.
