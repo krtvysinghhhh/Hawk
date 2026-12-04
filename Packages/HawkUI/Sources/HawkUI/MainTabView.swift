@@ -122,6 +122,7 @@ struct HomeView: View {
     @State private var homeAlbums: [String: AlbumsView.AlbumItem] = [:]
     @State private var madeForYouSongs: [Song] = []
     @State private var personalized = false
+    @State private var homeLoadID = UUID()
     @State private var jumpBackInSongs: [Song] = []
     @State private var topHits: [Song] = []
     @State private var featuredSong: Song?
@@ -378,7 +379,8 @@ struct HomeView: View {
     }
 
     private func loadHomeData() async {
-        isLoading = true
+        let loadID = UUID()
+        homeLoadID = loadID
 
         // Load favorites from local PlaylistStore
         let favs = await PlaylistStore.shared.getFavorites().songs
@@ -387,18 +389,39 @@ struct HomeView: View {
         async let ytTrending = (try? YouTubeSource().search(query: "Top Global Hits")) ?? []
         async let popMix = (try? JioSaavnSource().search(query: "Global Pop Hits")) ?? []
 
-        let (saavn, yt, pop) = await (saavnTrending, ytTrending, popMix)
-
         let history = await ListeningStatsRecorder.shared.getRecentlyPlayed()
         let saved = await PlaylistStore.shared.getAllPlaylists().flatMap(\.songs)
+        guard !Task.isCancelled, homeLoadID == loadID else { return }
         var artists = Set<String>()
         libraryArtists = Array((history + favs + saved).lazy.filter {
             let name = $0.artist.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             return !name.isEmpty && name != "unknown artist" && artists.insert(name).inserted
         }.prefix(12))
-        let discovery = TrackDeduplicator.deduplicate(saavn + pop + yt).filter { !$0.isVideo }
         let albums = TrackDeduplicator.deduplicate(history + favs + saved).filter { $0.albumTitle?.isEmpty == false && !$0.isVideo }
-        let candidates = albums.isEmpty ? discovery.filter { $0.albumTitle?.isEmpty == false } : albums
+        personalized = !albums.isEmpty
+        if personalized {
+            setAlbums(albums)
+        } else {
+            homeAlbums = [:]
+            madeForYouSongs = []
+        }
+        jumpBackInSongs = Array(history.prefix(12))
+        isLoading = false
+
+        let (saavn, yt, pop) = await (saavnTrending, ytTrending, popMix)
+        guard !Task.isCancelled, homeLoadID == loadID else { return }
+        let discovery = TrackDeduplicator.deduplicate(saavn + pop + yt).filter { !$0.isVideo }
+        if !personalized {
+            setAlbums(discovery.filter { $0.albumTitle?.isEmpty == false })
+        }
+        featuredSong = discovery.first
+        let shown = Set((jumpBackInSongs + madeForYouSongs + Array(discovery.prefix(1))).map(\.canonicalKey))
+        let remaining = discovery.filter { !shown.contains($0.canonicalKey) }
+        trendingSongs = Array(remaining.prefix(12))
+        topHits = Array(remaining.dropFirst(12).prefix(20))
+    }
+
+    private func setAlbums(_ candidates: [Song]) {
         let grouped = Dictionary(grouping: candidates, by: albumKey)
         homeAlbums = grouped.compactMapValues { tracks in
             guard let first = tracks.first, let title = first.albumTitle else { return nil }
@@ -406,14 +429,6 @@ struct HomeView: View {
         }
         var albumKeys = Set<String>()
         madeForYouSongs = Array(candidates.filter { albumKeys.insert(albumKey($0)).inserted }.prefix(12))
-        personalized = !albums.isEmpty
-        jumpBackInSongs = Array(history.prefix(12))
-        featuredSong = discovery.first
-        let shown = Set((jumpBackInSongs + madeForYouSongs + Array(discovery.prefix(1))).map(\.canonicalKey))
-        let remaining = discovery.filter { !shown.contains($0.canonicalKey) }
-        trendingSongs = Array(remaining.prefix(12))
-        topHits = Array(remaining.dropFirst(12).prefix(20))
-        self.isLoading = false
     }
 }
 
@@ -611,6 +626,7 @@ struct SearchView: View {
     @State private var partialSearch = false
     @State private var selectedSource = 0 // 0: All, 1: YouTube, 2: JioSaavn
     @State private var results: [Song] = []
+    @State private var localResults: [Song] = []
     @State private var isSearching = false
     private var coordinator = PlaybackCoordinator.shared
 
@@ -735,8 +751,20 @@ struct SearchView: View {
             return
         }
 
-        isSearching = true
+        isSearching = results.isEmpty
         searchTask = Task {
+            let library = requestedSource == 0 ? await LibraryAggregator.shared.allLibrarySongs() : []
+            let offlineMatches = library.filter {
+                $0.title.localizedStandardContains(clean) ||
+                $0.artist.localizedStandardContains(clean) ||
+                ($0.albumTitle?.localizedStandardContains(clean) == true)
+            }
+            guard !Task.isCancelled, requestedSource == selectedSource,
+                  clean == query.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
+            localResults = offlineMatches
+            results = offlineMatches
+            isSearching = false
+
             do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
             guard clean == self.query.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
 
@@ -754,7 +782,7 @@ struct SearchView: View {
 
             guard !Task.isCancelled, requestedSource == selectedSource,
                   clean == query.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
-            results = TrackDeduplicator.deduplicate(responses.flatMap { (try? $0.get()) ?? [] })
+            results = TrackDeduplicator.deduplicate(localResults + responses.flatMap { (try? $0.get()) ?? [] })
             let errors = responses.compactMap { response -> Error? in
                 if case .failure(let error) = response { return error }
                 return nil
@@ -961,6 +989,8 @@ struct LibraryView: View {
                         Image(systemName: "gearshape.fill")
                             .foregroundColor(HawkTheme.primaryAccent)
                     }
+                    .accessibilityLabel("Settings")
+                    .accessibilityIdentifier("library.settings")
                 }
             }
             .task {

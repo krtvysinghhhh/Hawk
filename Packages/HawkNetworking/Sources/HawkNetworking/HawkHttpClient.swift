@@ -66,6 +66,8 @@ public actor HawkHttpClient {
                 return (data, httpResponse)
             } catch {
                 if error is CancellationError || Task.isCancelled { throw CancellationError() }
+                if let failure = error as? HawkError { throw failure }
+                if let offline = error as? URLError, offline.code == .notConnectedToInternet { throw offline }
                 if attempt <= maxRetries {
                     try await Task.sleep(nanoseconds: UInt64(currentDelay * 1_000_000_000))
                     currentDelay *= 2.0

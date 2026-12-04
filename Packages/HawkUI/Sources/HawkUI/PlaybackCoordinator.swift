@@ -43,11 +43,14 @@ public final class PlaybackCoordinator {
     private var playbackTask: Task<Void, Never>?
     private var navigationRequestId: UInt64 = 0
     private var lastPresentedEngineError: String?
+    private var pendingRestoredPosition: TimeInterval?
+    private var lastSessionSave = Date.distantPast
 
     public init() {
         startPolling()
         setupTrackFinishedCallback()
         setupRemoteHandlers()
+        Task { await restoreSession() }
     }
 
     private func setupRemoteHandlers() {
@@ -88,8 +91,8 @@ public final class PlaybackCoordinator {
     private func startPolling() {
         pollTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                // High-fidelity 20Hz polling (50ms) for ultra-responsive scrubber and live lyrics tracking
-                try? await Task.sleep(nanoseconds: 50_000_000)
+                // 5Hz while active is visually smooth and avoids needless background CPU wakeups.
+                try? await Task.sleep(nanoseconds: self?.isPlaying == true ? 200_000_000 : 1_000_000_000)
                 guard let self = self else { continue }
                 await HawkAudioEngine.shared.refreshPlaybackState()
                 let state = await HawkAudioEngine.shared.playbackState
@@ -108,19 +111,24 @@ public final class PlaybackCoordinator {
                     self.lastPresentedEngineError = err
                 }
 
-                let time = await HawkAudioEngine.shared.currentTime()
-                if time.isFinite && time >= 0 {
-                    self.currentTime = time
-                }
+                if state.currentSong?.queueEntryId == self.currentSong?.queueEntryId {
+                    let time = await HawkAudioEngine.shared.currentTime()
+                    if time.isFinite && time >= 0 {
+                        self.currentTime = time
+                    }
 
-                let dur = await HawkAudioEngine.shared.currentDuration()
-                if dur.isFinite && dur > 0 {
-                    self.duration = dur
+                    let dur = await HawkAudioEngine.shared.currentDuration()
+                    if dur.isFinite && dur > 0 {
+                        self.duration = dur
+                    }
                 }
 
                 // Feed wall-clock listening sampler
                 if let song = self.currentSong {
                     await ListeningStatsRecorder.shared.onSample(song: song, isPlaying: self.isPlaying, playbackPosition: self.currentTime)
+                }
+                if Date().timeIntervalSince(self.lastSessionSave) >= 5 {
+                    await self.persistSession()
                 }
             }
         }
@@ -168,6 +176,14 @@ public final class PlaybackCoordinator {
                       let selected = await QueueManager.shared.currentSong else { return }
                 self.currentSong = selected
                 try await HawkAudioEngine.shared.play(song: selected, isAutoAdvance: isAutoAdvance)
+                if let restoredPosition = self.pendingRestoredPosition,
+                   selected.queueEntryId == song.queueEntryId {
+                    let target = selected.duration > 0 ? min(restoredPosition, selected.duration) : restoredPosition
+                    await HawkAudioEngine.shared.seek(to: target)
+                    self.currentTime = restoredPosition
+                    self.pendingRestoredPosition = nil
+                }
+                await self.persistSession()
             } catch {
                 if !Task.isCancelled && thisReqId == self.navigationRequestId {
                     self.errorMessage = error.localizedDescription
@@ -199,6 +215,34 @@ public final class PlaybackCoordinator {
         self.currentTime = time
         Task {
             await HawkAudioEngine.shared.seek(to: time)
+        }
+    }
+
+    public func persistSession() async {
+        let timeline = await QueueManager.shared.fullTimeline
+        guard !timeline.isEmpty else { return }
+        let snapshot = await QueueManager.shared.makeSessionSnapshot(
+            position: currentTime,
+            currentEntryId: currentSong?.queueEntryId
+        )
+        try? await PlaybackSessionStore.shared.save(snapshot)
+        lastSessionSave = Date()
+    }
+
+    private func restoreSession() async {
+        guard let snapshot = await PlaybackSessionStore.shared.load(), !snapshot.queue.isEmpty else { return }
+        await QueueManager.shared.restore(from: snapshot)
+        queue = snapshot.queue
+        currentSong = await QueueManager.shared.currentSong
+        repeatMode = snapshot.repeatMode
+        isShuffleActive = snapshot.isShuffleActive
+        currentTime = snapshot.position
+        duration = currentSong?.duration ?? 0
+        pendingRestoredPosition = snapshot.position
+        lastSessionSave = Date()
+        if let song = currentSong {
+            playbackState = .ready(song)
+            isFavorite = await PlaylistStore.shared.isFavorite(songId: song.id)
         }
     }
 

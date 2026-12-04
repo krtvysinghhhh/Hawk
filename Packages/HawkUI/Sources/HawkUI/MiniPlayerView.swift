@@ -29,37 +29,46 @@ public struct MiniPlayerView: View {
 
     public var body: some View {
         HStack(spacing: 12) {
-            // Artwork with spring transition
-            AsyncImage(url: song.artworkURL) { phase in
-                if let image = phase.image {
-                    image.resizable().scaledToFill()
-                } else {
-                    Rectangle().fill(HawkTheme.cardBackground)
-                        .overlay(Image(systemName: "music.note").foregroundColor(.white.opacity(0.6)))
+            Button(action: onTap) {
+                HStack(spacing: 12) {
+                    // Artwork with spring transition
+                    AsyncImage(url: song.artworkURL) { phase in
+                        if let image = phase.image {
+                            image.resizable().scaledToFill()
+                        } else {
+                            Rectangle().fill(HawkTheme.cardBackground)
+                                .overlay(Image(systemName: "music.note").foregroundColor(.white.opacity(0.6)))
+                        }
+                    }
+                    .id(song.id)
+                    .transition(.opacity.combined(with: .scale(scale: 0.95)))
+                    .animation(.spring(response: 0.35, dampingFraction: 0.8), value: song.id)
+                    .frame(width: 44, height: 44)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .shadow(color: .black.opacity(0.4), radius: 6, x: 0, y: 3)
+
+                    // Song Info with smooth text update
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(song.title)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(HawkTheme.textPrimary)
+                            .lineLimit(1)
+
+                        Text(song.artist)
+                            .font(.system(size: 12))
+                            .foregroundColor(HawkTheme.textSecondary)
+                            .lineLimit(1)
+                    }
+                    .animation(.easeInOut(duration: 0.25), value: song.id)
+
+                    Spacer()
                 }
+                .contentShape(Rectangle())
             }
-            .id(song.id)
-            .transition(.opacity.combined(with: .scale(scale: 0.95)))
-            .animation(.spring(response: 0.35, dampingFraction: 0.8), value: song.id)
-            .frame(width: 44, height: 44)
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .shadow(color: .black.opacity(0.4), radius: 6, x: 0, y: 3)
-
-            // Song Info with smooth text update
-            VStack(alignment: .leading, spacing: 2) {
-                Text(song.title)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(HawkTheme.textPrimary)
-                    .lineLimit(1)
-
-                Text(song.artist)
-                    .font(.system(size: 12))
-                    .foregroundColor(HawkTheme.textSecondary)
-                    .lineLimit(1)
-            }
-            .animation(.easeInOut(duration: 0.25), value: song.id)
-
-            Spacer()
+            .buttonStyle(.plain)
+            .accessibilityLabel("Open Now Playing")
+            .accessibilityValue("\(song.title), \(song.artist)")
+            .accessibilityIdentifier("player.open")
 
             // Controls
             HStack(spacing: 16) {
@@ -95,7 +104,5 @@ public struct MiniPlayerView: View {
         .padding(.vertical, 8)
         .hawkLiquidGlass(cornerRadius: 16, strokeOpacity: 0.22)
         .padding(.horizontal, 12)
-        .onTapGesture(perform: onTap)
-        .accessibilityAction(named: "Open Now Playing", onTap)
     }
 }

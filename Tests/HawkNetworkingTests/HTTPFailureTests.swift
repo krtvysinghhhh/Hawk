@@ -6,6 +6,10 @@ private final class FixtureProtocol: URLProtocol, @unchecked Sendable {
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "fixture.invalid" }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
+        if request.url?.path == "/offline" {
+            client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+            return
+        }
         let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/octet-stream"])!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(repeating: 42, count: 4096))
@@ -32,6 +36,15 @@ final class HTTPFailureTests: XCTestCase {
         let (data, response) = try await client().request(url: URL(string: "https://fixture.invalid/small")!, maxRetries: 0, maximumBytes: 8192)
         XCTAssertEqual(response.statusCode, 200)
         XCTAssertEqual(data, Data(repeating: 42, count: 4096))
+    }
+
+    func testSearchCanRecognizeOfflineFailure() async {
+        do {
+            _ = try await client().request(url: URL(string: "https://fixture.invalid/offline")!)
+            XCTFail("Offline request unexpectedly succeeded")
+        } catch {
+            XCTAssertEqual((error as? URLError)?.code, .notConnectedToInternet)
+        }
     }
 
     func testCancellationIsNotRetried() async {

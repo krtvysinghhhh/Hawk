@@ -135,6 +135,50 @@ final class HawkPlaybackTests: XCTestCase {
         XCTAssertNil(atEnd)
     }
 
+    func testPlaybackSessionRoundTripAndQueueRestore() async throws {
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hawk-session-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let entries = [
+            Song(id: "duplicate", title: "First", artist: "Artist"),
+            Song(id: "duplicate", title: "Second", artist: "Artist")
+        ]
+        let queue = QueueManager()
+        await queue.setContext(songs: entries, startAt: 1)
+        await queue.setRepeatMode(.all)
+        let timeline = await queue.fullTimeline
+        let snapshot = PlaybackSessionSnapshot(
+            queue: timeline,
+            currentEntryId: timeline[1].queueEntryId,
+            position: 42.5,
+            repeatMode: .all,
+            isShuffleActive: false
+        )
+        let store = PlaybackSessionStore(fileURL: file)
+        try await store.save(snapshot)
+        let decoded = await store.load()
+        XCTAssertEqual(decoded, snapshot)
+
+        let restored = QueueManager()
+        await restored.restore(from: try XCTUnwrap(decoded))
+        let restoredCurrent = await restored.currentSong
+        let restoredRepeat = await restored.repeatMode
+        let restoredTimeline = await restored.fullTimeline
+        XCTAssertEqual(restoredCurrent?.queueEntryId, timeline[1].queueEntryId)
+        XCTAssertEqual(restoredRepeat, .all)
+        XCTAssertEqual(restoredTimeline.map(\.queueEntryId), timeline.map(\.queueEntryId))
+    }
+
+    func testPlaybackSessionRejectsCorruption() async throws {
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hawk-corrupt-session-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try Data("not-json".utf8).write(to: file)
+        let store = PlaybackSessionStore(fileURL: file)
+        let loaded = await store.load()
+        XCTAssertNil(loaded)
+    }
+
     @MainActor
     func testEqualizerPresets() {
         let eq = EqualizerManager()

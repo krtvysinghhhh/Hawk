@@ -1,6 +1,7 @@
 import Foundation
 import AVFoundation
 import HawkCore
+import HawkSecurity
 
 private actor LocalMetadataIndex {
     static let shared = LocalMetadataIndex()
@@ -112,6 +113,8 @@ public final class LocalLibrarySource: MusicSourceProvider, @unchecked Sendable 
         let asset = AVURLAsset(url: fileURL)
         var title = fileURL.deletingPathExtension().lastPathComponent
         var artist = "Local Artist"
+        var albumTitle: String?
+        var artworkURL: URL?
         var duration: TimeInterval = 0
 
         if let dur = try? await asset.load(.duration) {
@@ -127,6 +130,13 @@ public final class LocalLibrarySource: MusicSourceProvider, @unchecked Sendable 
                     } else if key == AVMetadataKey.commonKeyArtist.rawValue,
                               let val = try? await item.load(.stringValue) {
                         artist = val
+                    } else if key == AVMetadataKey.commonKeyAlbumName.rawValue,
+                              let val = try? await item.load(.stringValue) {
+                        albumTitle = val
+                    } else if key == AVMetadataKey.commonKeyArtwork.rawValue,
+                              let data = try? await item.load(.dataValue),
+                              data.count <= 20 * 1024 * 1024 {
+                        artworkURL = cacheArtwork(data, for: fileURL)
                     }
                 }
             }
@@ -136,11 +146,29 @@ public final class LocalLibrarySource: MusicSourceProvider, @unchecked Sendable 
             id: fileURL.absoluteString,
             title: title,
             artist: artist,
+            albumTitle: albumTitle,
             duration: duration,
+            artworkURL: artworkURL,
             localFileURL: fileURL,
             sourceQuality: ["flac", "wav", "alac", "aiff"].contains(fileURL.pathExtension.lowercased()) ? .lossless : .high
         )
         await LocalMetadataIndex.shared.insert(song, url: fileURL, modified: values.contentModificationDate, size: values.fileSize)
         return song
+    }
+
+    private func cacheArtwork(_ data: Data, for audioURL: URL) -> URL? {
+        let root = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
+            .appendingPathComponent("HAWKArtwork", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            let key = CryptoUtils.sha256Hex(audioURL.absoluteString)
+            let destination = root.appendingPathComponent("\(key).artwork")
+            if !FileManager.default.fileExists(atPath: destination.path) {
+                try data.write(to: destination, options: .atomic)
+            }
+            return destination
+        } catch {
+            return nil
+        }
     }
 }

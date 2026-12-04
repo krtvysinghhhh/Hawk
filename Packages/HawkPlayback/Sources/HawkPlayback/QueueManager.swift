@@ -157,6 +157,34 @@ public actor QueueManager {
 
     public func setRepeatMode(_ mode: RepeatMode) { repeatMode = mode }
 
+    public func makeSessionSnapshot(position: TimeInterval, currentEntryId: UUID?) -> PlaybackSessionSnapshot {
+        PlaybackSessionSnapshot(
+            queue: timeline,
+            originalContextEntryIds: originalContextOrder,
+            currentEntryId: currentEntryId,
+            position: position,
+            repeatMode: repeatMode,
+            isShuffleActive: isShuffleActive
+        )
+    }
+
+    /// Restores an exact persisted queue without generating new occurrence IDs.
+    public func restore(from snapshot: PlaybackSessionSnapshot) {
+        timeline = snapshot.queue
+        let validIds = Set(timeline.map(\.queueEntryId))
+        originalContextOrder = snapshot.originalContextEntryIds.filter(validIds.contains)
+        if originalContextOrder.isEmpty {
+            originalContextOrder = timeline.filter { $0.queueTier == .context }.map(\.queueEntryId)
+        }
+        currentIndex = snapshot.currentEntryId
+            .flatMap { id in timeline.firstIndex { $0.queueEntryId == id } } ?? 0
+        currentIndex = timeline.isEmpty ? 0 : min(currentIndex, timeline.count - 1)
+        repeatMode = snapshot.repeatMode
+        isShuffleActive = snapshot.isShuffleActive
+        playHistory.removeAll(keepingCapacity: true)
+        notifyChange()
+    }
+
     @discardableResult
     public func removeTrack(entryId: UUID) -> QueueRemovalResult {
         guard let removalIndex = timeline.firstIndex(where: { $0.queueEntryId == entryId }) else {

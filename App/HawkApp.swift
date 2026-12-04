@@ -50,7 +50,10 @@ struct HawkApp: App {
                 }
                 .onChange(of: scenePhase) { _, phase in
                     if phase != .active {
-                        Task { await ListeningStatsRecorder.shared.flush() }
+                        Task {
+                            await PlaybackCoordinator.shared.persistSession()
+                            await ListeningStatsRecorder.shared.flush()
+                        }
                     }
                 }
         }
