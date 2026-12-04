@@ -50,14 +50,14 @@ jobs:
           mkdir -p build/Payload
           cp -R DerivedData/Build/Products/Release-iphoneos/HAWK.app build/Payload/
           cd build
-          /usr/bin/zip -qry HAWK-1.5.0-build.8-unsigned.ipa Payload
-          shasum -a 256 HAWK-1.5.0-build.8-unsigned.ipa > HAWK-1.5.0-build.8-unsigned.ipa.sha256
+          /usr/bin/zip -qry HAWK-1.5.1-build.9-unsigned.ipa Payload
+          shasum -a 256 HAWK-1.5.1-build.9-unsigned.ipa > HAWK-1.5.1-build.9-unsigned.ipa.sha256
 
       - name: Upload SideStore artifact
         uses: actions/upload-artifact@v6
         with:
-          name: HAWK-1.5.0-build.8-unsigned
+          name: HAWK-1.5.1-build.9-unsigned
           path: |
-            build/HAWK-1.5.0-build.8-unsigned.ipa
-            build/HAWK-1.5.0-build.8-unsigned.ipa.sha256
+            build/HAWK-1.5.1-build.9-unsigned.ipa
+            build/HAWK-1.5.1-build.9-unsigned.ipa.sha256
           if-no-files-found: error

@@ -1,5 +1,11 @@
 # HAWK 1.5 verification status
 
+## Build 9 change verification
+
+Source inspection confirmed that malformed HTTP-200 provider payloads were returned as empty arrays by both search parsers. This suppressed parsing failures and made them indistinguishable from valid no-result responses. Build 9 changes the parsers to throw typed decode failures and presents classified provider errors without logging payloads, credentials or tokens.
+
+Four deterministic source-search tests were added: valid-empty versus malformed provider payloads, typed failure classification/priority, partial-result preservation with total failure, and stale-result rejection. The existing network cancellation regression remains active. The suite now contains **43 tests**. Local execution is blocked because this workspace is Linux without Swift/Xcode; exact results remain pending hosted macOS CI on the final commit.
+
 ## Build 8 baseline
 
 The Build 8 suite contains 39 deterministic XCTest cases across seven targets. GitHub Actions run [#40](https://github.com/krtvysinghhhh/Hawk/actions/runs/47270573423) is the authoritative automated execution record.

@@ -1,5 +1,9 @@
 # HAWK 1.5 Performance Report
 
+## Build 9 impact
+
+Typed provider-error classification is constant-time and does not retain response bodies. Malformed payloads now fail immediately after bounded network collection instead of silently entering the empty-result UI. No new device timing, memory, CPU, energy or endurance measurement is claimed from the Linux implementation workspace.
+
 ## Implemented controls
 
 - Playback UI sampling changes from 5 Hz while playing to 1 Hz while idle/paused.

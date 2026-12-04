@@ -6,6 +6,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## 1.5.1 Build 9 — 2026-12-04
+
+- Provider search now distinguishes legitimate empty results from malformed provider payloads.
+- Search reports offline, timeout, authentication, server, parsing and unavailable failures without logging sensitive response data.
+- Valid results remain visible when another provider fails, while total failures display an actionable typed state.
+- Added deterministic regression coverage for malformed/empty payloads and provider-error classification.
+
 ## 1.5.0 Build 8 — 2026-12-04
 
 - Added atomic, versioned playback-session persistence for the exact track occurrence, position, queue, original context order, shuffle and repeat; restoration never autoplays.

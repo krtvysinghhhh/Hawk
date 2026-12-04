@@ -1,26 +1,24 @@
-# HAWK 1.4.0 Build 7 verification
+# HAWK 1.5.1 Build 9 verification
 
-Checked 28 November 2026 on macOS with Xcode 27.2. The release asset is an unsigned IPA intended for signing with SideStore.
+Build 9 is an unsigned arm64 iOS release candidate intended for signing by SideStore. It contains the Build 8 physical-device baseline plus typed provider-search diagnostics.
 
-| Check | Result |
+| Check | Status |
 | --- | --- |
-| Download identity | `HAWK.ipa`, 2,101,734 bytes. SHA-256 `169a825d9196546afa64bf2587794b9f23dc82d2c026c89e75d3e7f42e6947a5`. |
-| Bundle and executable | `Payload/HAWK.app/HAWK` is an executable arm64 Mach-O for iOS with minimum version 17.0. Bundle ID `com.hawk.music`, app version 1.4.0, build 7. |
-| Archive contents | ZIP integrity passed. Archive paths stayed under Payload, entries were unique, and the executable permission was set. The bundle includes compiled assets, icons, privacy manifest, license and third-party notices. |
-| Source comparison | The bundled privacy manifest, notices, license and both logo PNGs matched the source bytes. The bundle metadata matched the project plist after build settings were resolved. |
-| Compilation | The release payload was assembled from iOS release package objects, linked app entry points and compiled assets. Prepublication checks repeated the arm64 iOS package compilation from a clean build directory. |
-| Host tests | All 36 XCTest cases passed across seven targets. [Test results](TEST_REPORT.md) |
-| Static checks | Project and configuration plists parsed, shell scripts passed Bash syntax checks, and the Git diff passed whitespace checks. SwiftLint 0.65.1 default rules reported 83 errors and 436 warnings across App, Packages and Tests. Findings include complexity, naming, file size and forced tries in the legacy verification harness. |
-| Local Xcode project build | Xcode package resolution failed because the sandbox denied a write to the SwiftPM manifest diagnostics cache. The repository workflow also builds the project on a GitHub-hosted Mac. |
-| Signing and device testing | `codesign` confirmed the distributed app is unsigned. SideStore installation, accessibility and layout on physical devices, live OAuth, audio route recovery, peak-load performance, CarPlay, TestFlight and App Store validation remain open. |
+| Source version | 1.5.1 (Build 9), bundle `com.hawk.music`, minimum iOS 17.0 |
+| Regression suite | Pending exact final-commit macOS CI |
+| Generic arm64 Release build | Pending exact final-commit macOS CI |
+| IPA packaging and integrity | Pending exact final-commit macOS CI |
+| IPA SHA-256 | Pending generated artifact |
+| Signing | Unsigned by design; SideStore must sign on device |
+| Build 9 physical-device validation | Not tested; Build 8 core validation is recorded in `TEST_REPORT.md` |
+
+The current Linux implementation workspace cannot run Swift, Xcode, Simulator, CoreDevice or Instruments. No Build 9 compiler, simulator, device or performance result is claimed until the corresponding gate completes.
 
 ## Verify a downloaded copy on macOS
 
-Save the IPA and its checksum in the same directory. Run these commands before SideStore signs the app.
-
 ```sh
-shasum -a 256 -c HAWK.ipa.sha256
-unzip -tq HAWK.ipa
+shasum -a 256 -c HAWK-1.5.1-build.9-unsigned.ipa.sha256
+unzip -tq HAWK-1.5.1-build.9-unsigned.ipa
 ```
 
-[SideStore installation guide](RELEASE_GUIDE.md) · [UI findings and source references](UI_AUDIT_BUILD7.md) · [Engineering remediation ledger](REMEDIATION_STATUS.md)
+[SideStore installation guide](SIDESTORE_GUIDE.md) · [Test status](TEST_REPORT.md) · [Release notes](RELEASE_NOTES.md)
