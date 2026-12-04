@@ -121,6 +121,8 @@ struct HomeView: View {
     @State private var libraryArtists: [Song] = []
     @State private var homeAlbums: [String: AlbumsView.AlbumItem] = [:]
     @State private var madeForYouSongs: [Song] = []
+    @State private var hawkRecommendations: [Song] = []
+    @AppStorage("hawk_hidden_recommendations") private var hiddenRecommendations = ""
     @State private var personalized = false
     @State private var homeLoadID = UUID()
     @State private var jumpBackInSongs: [Song] = []
@@ -226,6 +228,35 @@ struct HomeView: View {
                                                         SongCardView(song: song, albumTitle: album.title)
                                                     }
                                                     .buttonStyle(.plain)
+                                                }
+                                            }
+                                        }
+                                        .padding(.horizontal, 20)
+                                    }
+                                }
+                            }
+
+                            if !hawkRecommendations.isEmpty {
+                                VStack(alignment: .leading, spacing: 12) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("HAWK Recommendations")
+                                            .font(.title2.bold())
+                                        Text("On-device picks from your HAWK listening")
+                                            .font(.system(size: 13))
+                                            .foregroundColor(HawkTheme.textTertiary)
+                                    }
+                                    .padding(.horizontal, 20)
+                                    ScrollView(.horizontal, showsIndicators: false) {
+                                        LazyHStack(spacing: 16) {
+                                            ForEach(hawkRecommendations) { song in
+                                                Button { coordinator.play(song: song, context: hawkRecommendations) } label: {
+                                                    SongCardView(song: song)
+                                                }
+                                                .buttonStyle(.plain)
+                                                .contextMenu {
+                                                    Button("Hide recommendation", systemImage: "eye.slash") {
+                                                        hideRecommendation(song)
+                                                    }
                                                 }
                                             }
                                         }
@@ -406,6 +437,13 @@ struct HomeView: View {
             madeForYouSongs = []
         }
         jumpBackInSongs = Array(history.prefix(12))
+        let hidden = Set(hiddenRecommendations.split(separator: "\n").map(String.init))
+        let nativeSignals = history + favs + saved
+        let groupedSignals = Dictionary(grouping: nativeSignals, by: \.canonicalKey)
+        hawkRecommendations = HawkRecommendationEngine.rank(groupedSignals.compactMap { key, songs in
+            guard let song = songs.first else { return nil }
+            return HawkRecommendationSignal(song: song, playCount: songs.count, isHidden: hidden.contains(key))
+        }, limit: 12)
         isLoading = false
 
         let (saavn, yt, pop) = await (saavnTrending, ytTrending, popMix)
@@ -429,6 +467,13 @@ struct HomeView: View {
         }
         var albumKeys = Set<String>()
         madeForYouSongs = Array(candidates.filter { albumKeys.insert(albumKey($0)).inserted }.prefix(12))
+    }
+
+    private func hideRecommendation(_ song: Song) {
+        var hidden = Set(hiddenRecommendations.split(separator: "\n").map(String.init))
+        hidden.insert(song.canonicalKey)
+        hiddenRecommendations = hidden.sorted().joined(separator: "\n")
+        hawkRecommendations.removeAll { $0.canonicalKey == song.canonicalKey }
     }
 }
 
