@@ -134,9 +134,9 @@ public protocol MusicSourceProvider: Sendable {
 HAWK is local-first. It relies on atomic, zero-overhead storage:
 1. **Credentials & Tokens:** Apple Keychain Services (`Security.framework`). Zero plaintext storage.
 2. **Playlists & Favourites:** Atomically written JSON documents in the app's sandboxed `Application Support` directory, represented by Swift `Codable` models (`PlaylistStore`).
-3. **Queue State:** Persistent `BoundedContextState` saved atomically on backgrounding, ensuring the exact track and seek position are restored on launch.
+3. **Playback Session:** `PlaybackSessionStore` atomically persists a versioned snapshot of queue occurrences, original context order, active entry, position, shuffle and repeat. Restoration prepares UI state but never autoplays.
 4. **Listening History:** Partitioned into monthly JSON aggregate files (`YYYY-MM.json`), keeping memory footprint minimal while allowing instant yearly Replay calculation.
-5. **Cache Eviction:** Temporary audio chunks stored in `Caches/AudioStreams/` with an LRU threshold (configurable in Settings, default 2 GB) that cleans up automatically under storage pressure.
+5. **Rebuildable Caches:** Lyrics, local metadata and embedded artwork live under `Caches`; downloaded and imported audio lives in managed Documents storage and is never treated as an evictable cache.
 
 ---
 

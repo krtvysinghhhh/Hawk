@@ -6,6 +6,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## 1.5.0 Build 8 — 2026-12-04
+
+- Added atomic, versioned playback-session persistence for the exact track occurrence, position, queue, original context order, shuffle and repeat; restoration never autoplays.
+- Added immediate local-library Search results before cancellable provider requests and preserved successful local/partial results during network failures.
+- Added local album metadata and embedded-artwork caching, lifecycle persistence, and adaptive playback polling to reduce idle CPU wakeups.
+- Fixed offline error classification, stale Home responses and mini-player hit targets while keeping transport controls independent.
+- CI now packages the unsigned arm64 Release app as a SideStore-ready IPA with a SHA-256 checksum.
+
+Release gates still requiring macOS or hardware are stated in `TEST_REPORT.md`; live OAuth, physical iPhone, Bluetooth, CarPlay and 30-minute endurance are not claimed as verified.
+
 ## 1.4.0 Build 7 — 2026-11-28
 
 - Personalized album and artist shelves, recent searches, full-width Library hit targets and adaptive player artwork.

@@ -44,3 +44,20 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY=""
+
+      - name: Package unsigned SideStore IPA
+        run: |
+          mkdir -p build/Payload
+          cp -R DerivedData/Build/Products/Release-iphoneos/HAWK.app build/Payload/
+          cd build
+          /usr/bin/zip -qry HAWK-1.5.0-build.8-unsigned.ipa Payload
+          shasum -a 256 HAWK-1.5.0-build.8-unsigned.ipa > HAWK-1.5.0-build.8-unsigned.ipa.sha256
+
+      - name: Upload SideStore artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: HAWK-1.5.0-build.8-unsigned
+          path: |
+            build/HAWK-1.5.0-build.8-unsigned.ipa
+            build/HAWK-1.5.0-build.8-unsigned.ipa.sha256
+          if-no-files-found: error
