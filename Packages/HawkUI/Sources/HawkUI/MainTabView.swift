@@ -438,7 +438,8 @@ struct HomeView: View {
         }
         jumpBackInSongs = Array(history.prefix(12))
         let hidden = Set(hiddenRecommendations.split(separator: "\n").map(String.init))
-        let nativeSignals = history + favs + saved
+        let localSaved = saved.filter { ($0.sourceId ?? "local") == "local" }
+        let nativeSignals = history + favs + localSaved
         let groupedSignals = Dictionary(grouping: nativeSignals, by: \.canonicalKey)
         hawkRecommendations = HawkRecommendationEngine.rank(groupedSignals.compactMap { key, songs in
             guard let song = songs.first else { return nil }

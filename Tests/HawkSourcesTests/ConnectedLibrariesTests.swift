@@ -159,4 +159,11 @@ final class ConnectedLibrariesTests: XCTestCase {
         XCTAssertNil(items.first(where: { $0.name == "videoCategoryId" }))
         XCTAssertEqual(items.first(where: { $0.name == "pageToken" })?.value, "next token")
     }
+
+    func testProviderFailuresClassifyAuthenticationAccessRateLimitAndOffline() {
+        XCTAssertEqual(ConnectedLibraryFailure.classify(status: 401), .authenticationExpired)
+        XCTAssertEqual(ConnectedLibraryFailure.classify(status: 403), .accessRestricted)
+        XCTAssertEqual(ConnectedLibraryFailure.classify(status: 429, retryAfter: "12"), .rateLimited(retryAfter: 12))
+        XCTAssertEqual(ConnectedLibraryFailure.classify(URLError(.notConnectedToInternet)), .offline)
+    }
 }

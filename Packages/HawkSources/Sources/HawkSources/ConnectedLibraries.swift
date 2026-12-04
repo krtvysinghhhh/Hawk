@@ -18,6 +18,22 @@ public enum ConnectedLibraryFailure: Error, Equatable, Sendable {
     case rateLimited(retryAfter: TimeInterval?)
     case malformedResponse
     case server(status: Int)
+
+    public static func classify(status: Int, retryAfter: String? = nil) -> Self {
+        switch status {
+        case 401: return .authenticationExpired
+        case 403: return .accessRestricted
+        case 429: return .rateLimited(retryAfter: retryAfter.flatMap(TimeInterval.init))
+        default: return .server(status: status)
+        }
+    }
+
+    public static func classify(_ error: Error) -> Self {
+        if let urlError = error as? URLError, [.notConnectedToInternet, .networkConnectionLost, .internationalRoamingOff].contains(urlError.code) {
+            return .offline
+        }
+        return .malformedResponse
+    }
 }
 
 public struct ConnectedLibraryAccount: Codable, Hashable, Sendable {
