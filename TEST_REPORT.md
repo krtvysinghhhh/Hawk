@@ -35,9 +35,9 @@ Tested through iPhone Mirroring against installed HAWK 1.5.0 (8). The exact IPA 
 | Downloads: progress/pause/resume/retry/cancel/remove | Not tested | No disposable download was initiated |
 | Now Playing at default text size | Physical device passed | Artwork, metadata, seek bar, transport, shuffle/repeat, lyrics, route and queue controls fit without scrolling |
 | Play and pause | Physical device passed | Playback advanced from restored 0:51 to 0:58; pause stopped advancement |
-| Previous/next | Physical device passed | Controls accepted rapid taps without crash; track-transition correctness was not fully observed |
+| Previous/next | Physical device passed | Next advanced from Wake Up to Wake Up Sid!; Previous correctly restarted when over three seconds and returned to the preceding queue entry when invoked under three seconds |
 | Shuffle and repeat | Physical device passed | Both toggled active and remained active after force termination/relaunch |
-| Seek | Physical device passed | Restored seek position displayed and advanced during playback; arbitrary drag accuracy not measured |
+| Seek | Physical device passed | Dragging the seek thumb moved Wake Up from 0:58 to the 2:46 endpoint and updated the displayed position |
 | Lyrics | Physical device passed | Timed lyrics view rendered for Wake Up |
 | Queue and large-queue scrolling | Physical device passed | Populated queue scrolled through more than ten entries without crash |
 | Playback restoration after force termination | Physical device passed | Track restored paused at 0:58 without autoplay |
@@ -48,7 +48,8 @@ Tested through iPhone Mirroring against installed HAWK 1.5.0 (8). The exact IPA 
 | Live OAuth sign-in and synchronization | Not tested | Existing account state was preserved; reauthentication was intentionally not triggered |
 | Rapid controls | Physical device passed | Pause/shuffle/repeat sequence produced no crash or hang |
 | Airplane mode | Not tested | Network/system setting changes were not performed |
-| Dynamic Type, VoiceOver, light mode, reduced motion | Not tested | System accessibility/appearance settings were not changed |
+| HAWK light/dark appearance | Physical device passed | Light appearance rendered correctly and the original System appearance was restored |
+| Dynamic Type, VoiceOver and reduced motion | Not tested | These require temporary system accessibility-setting changes |
 | Interruption and route removal | Not tested | No safe call, headphone or Bluetooth fixture was available |
 | Network loss and recovery | Not tested | No safe network-toggle fixture was used |
 | 30-minute playback | Not tested | Session was interrupted by physical iPhone use before the endurance window |
