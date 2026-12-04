@@ -4,7 +4,18 @@
 
 Source inspection confirmed that malformed HTTP-200 provider payloads were returned as empty arrays by both search parsers. This suppressed parsing failures and made them indistinguishable from valid no-result responses. Build 9 changes the parsers to throw typed decode failures and presents classified provider errors without logging payloads, credentials or tokens.
 
-Four deterministic source-search tests were added: valid-empty versus malformed provider payloads, typed failure classification/priority, partial-result preservation with total failure, and stale-result rejection. The existing network cancellation regression remains active. The suite now contains **43 tests**. Local execution is blocked because this workspace is Linux without Swift/Xcode; exact results remain pending hosted macOS CI on the final commit.
+Four deterministic source-search tests were added: valid-empty versus malformed provider payloads, typed failure classification/priority, partial-result preservation with total failure, and stale-result rejection. The existing network cancellation regression remains active. The complete **43/43** suite passed on hosted macOS CI [run 46](https://github.com/krtvysinghhhh/Hawk/actions/runs/47311959075), followed by XcodeGen, generic arm64 iOS Release compilation, IPA packaging and artifact upload.
+
+| Build 9 XCTest target | Passed |
+| --- | ---: |
+| HawkCoreTests | 6 |
+| HawkSecurityTests | 3 |
+| HawkNetworkingTests | 6 |
+| HawkSourcesTests | 13 |
+| HawkPlaybackTests | 10 |
+| HawkLyricsTests | 2 |
+| HawkStatsTests | 3 |
+| **Total** | **43** |
 
 ## Build 8 baseline
 
