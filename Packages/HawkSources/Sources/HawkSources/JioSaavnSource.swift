@@ -29,7 +29,7 @@ public final class JioSaavnSource: MusicSourceProvider, @unchecked Sendable {
             throw HawkError.invalidResponse(response.statusCode)
         }
 
-        return parseSearchResults(from: data)
+        return try parseSearchResults(from: data)
     }
 
     // MARK: - Stream Resolution
@@ -51,7 +51,7 @@ public final class JioSaavnSource: MusicSourceProvider, @unchecked Sendable {
                let results = json["results"] as? [[String: Any]],
                let first = results.first(where: { candidate in
                    guard let data = try? JSONSerialization.data(withJSONObject: ["results": [candidate]]),
-                         let track = self.parseSearchResults(from: data).first else { return false }
+                         let track = (try? self.parseSearchResults(from: data))?.first else { return false }
                    return TrackMatcher.matchScore(titleA: song.title, artistA: song.artist, durationA: song.duration,
                                                   titleB: track.title, artistB: track.artist, durationB: track.duration) >= TrackMatcher.confidenceThreshold
                }),
@@ -88,10 +88,10 @@ public final class JioSaavnSource: MusicSourceProvider, @unchecked Sendable {
         }
     }
 
-    private func parseSearchResults(from data: Data) -> [Song] {
+    func parseSearchResults(from data: Data) throws -> [Song] {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let results = json["results"] as? [[String: Any]] else {
-            return []
+            throw HawkError.decodeError("JioSaavn search response did not contain a results array")
         }
 
         return results.compactMap { dict -> Song? in

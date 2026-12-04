@@ -93,4 +93,51 @@ final class HawkSourcesTests: XCTestCase {
         let parsed = UniversalPlaylistImporter.parseM3U(content: "#EXTM3U\n#EXTINF:inf,Artist - Song\nhttps://example.com/song.mp3")
         XCTAssertEqual(parsed.tracks.first?.duration, 0)
     }
+
+    func testProviderParsersDistinguishEmptyResultsFromMalformedResponses() throws {
+        XCTAssertEqual(try JioSaavnSource().parseSearchResults(from: Data(#"{"results":[]}"#.utf8)), [])
+        XCTAssertThrowsError(try JioSaavnSource().parseSearchResults(from: Data(#"{"error":"changed"}"#.utf8))) {
+            XCTAssertEqual(ProviderSearchFailureKind.classify($0), .parsing)
+        }
+
+        let validEmptyYouTube = Data(#"{"contents":{"sectionListRenderer":{"contents":[]}}}"#.utf8)
+        XCTAssertEqual(try YouTubeSource().parseSearchResults(from: validEmptyYouTube), [])
+        XCTAssertThrowsError(try YouTubeSource().parseSearchResults(from: Data(#"{"error":"changed"}"#.utf8))) {
+            XCTAssertEqual(ProviderSearchFailureKind.classify($0), .parsing)
+        }
+    }
+
+    func testProviderFailureClassificationAndPriority() {
+        XCTAssertEqual(ProviderSearchFailureKind.classify(URLError(.notConnectedToInternet)), .offline)
+        XCTAssertEqual(ProviderSearchFailureKind.classify(URLError(.timedOut)), .timeout)
+        XCTAssertEqual(ProviderSearchFailureKind.classify(HawkError.invalidResponse(401)), .authentication)
+        XCTAssertEqual(ProviderSearchFailureKind.classify(HawkError.invalidResponse(503)), .server)
+        XCTAssertEqual(ProviderSearchFailureKind.classify(HawkError.decodeError("fixture")), .parsing)
+        XCTAssertEqual(ProviderSearchFailureKind.classifyCombined([.timeout, .offline]), .offline)
+    }
+
+    func testProviderSearchPreservesPartialResultsAndReportsTotalFailure() {
+        let song = Song(id: "local", title: "Believer", artist: "Fixture")
+        let partial = ProviderSearchSummary.merge(localSongs: [song], responses: [
+            .failed(providerName: "YouTube Music", error: URLError(.timedOut)),
+            .success(providerName: "JioSaavn", songs: [])
+        ])
+        XCTAssertEqual(partial.songs, [song])
+        XCTAssertEqual(partial.failures.first?.kind, .timeout)
+
+        let total = ProviderSearchSummary.merge(localSongs: [], responses: [
+            .failed(providerName: "YouTube Music", error: HawkError.invalidResponse(503)),
+            .failed(providerName: "JioSaavn", error: HawkError.decodeError("fixture"))
+        ])
+        XCTAssertTrue(total.songs.isEmpty)
+        XCTAssertEqual(total.failures.map(\.kind), [.server, .parsing])
+    }
+
+    func testSearchRequestSequenceRejectsStaleResults() {
+        var sequence = SearchRequestSequence()
+        let first = sequence.begin()
+        let second = sequence.begin()
+        XCTAssertFalse(sequence.accepts(first))
+        XCTAssertTrue(sequence.accepts(second))
+    }
 }

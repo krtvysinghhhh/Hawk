@@ -628,6 +628,7 @@ struct SearchView: View {
     @State private var results: [Song] = []
     @State private var localResults: [Song] = []
     @State private var isSearching = false
+    @State private var requestGeneration: UInt64 = 0
     private var coordinator = PlaybackCoordinator.shared
 
     var body: some View {
@@ -741,6 +742,8 @@ struct SearchView: View {
 
     private func triggerSearch(for text: String) {
         searchTask?.cancel()
+        requestGeneration &+= 1
+        let requestID = requestGeneration
         let requestedSource = selectedSource
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
         searchError = nil
@@ -759,39 +762,43 @@ struct SearchView: View {
                 $0.artist.localizedStandardContains(clean) ||
                 ($0.albumTitle?.localizedStandardContains(clean) == true)
             }
-            guard !Task.isCancelled, requestedSource == selectedSource,
+            guard !Task.isCancelled, requestID == requestGeneration, requestedSource == selectedSource,
                   clean == query.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
             localResults = offlineMatches
             results = offlineMatches
             isSearching = false
 
             do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
-            guard clean == self.query.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
+            guard requestID == requestGeneration, clean == self.query.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
 
-            let responses: [Result<[Song], Error>]
+            let responses: [(provider: String, result: Result<[Song], Error>)]
             switch requestedSource {
             case 1:
-                responses = [await fetchSearch(clean, youtube: true)]
+                responses = [("YouTube Music", await fetchSearch(clean, youtube: true))]
             case 2:
-                responses = [await fetchSearch(clean, youtube: false)]
+                responses = [("JioSaavn", await fetchSearch(clean, youtube: false))]
             default:
                 async let saavn = fetchSearch(clean, youtube: false)
                 async let youtube = fetchSearch(clean, youtube: true)
-                responses = await [saavn, youtube]
+                responses = await [("JioSaavn", saavn), ("YouTube Music", youtube)]
             }
 
-            guard !Task.isCancelled, requestedSource == selectedSource,
+            guard !Task.isCancelled, requestID == requestGeneration, requestedSource == selectedSource,
                   clean == query.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
-            results = TrackDeduplicator.deduplicate(localResults + responses.flatMap { (try? $0.get()) ?? [] })
-            let errors = responses.compactMap { response -> Error? in
-                if case .failure(let error) = response { return error }
-                return nil
+            let typedResponses = responses.map { response -> ProviderSearchResponse in
+                switch response.result {
+                case .success(let songs): return .success(providerName: response.provider, songs: songs)
+                case .failure(let error): return .failed(providerName: response.provider, error: error)
+                }
             }
-            partialSearch = !errors.isEmpty && !results.isEmpty
-            if results.isEmpty && !errors.isEmpty {
-                searchError = errors.allSatisfy { ($0 as? URLError)?.code == .notConnectedToInternet }
-                    ? "You’re offline. Reconnect and try again."
-                    : "Search is incomplete. Try again or switch music services."
+            let summary = ProviderSearchSummary.merge(localSongs: localResults, responses: typedResponses)
+            results = summary.songs
+            let failures = summary.failures
+            partialSearch = !failures.isEmpty && !results.isEmpty
+            if results.isEmpty, let failure = failures.first {
+                searchError = failures.count == 1
+                    ? failure.userMessage
+                    : ProviderSearchFailureKind.classifyCombined(failures.map(\.kind)).userMessage
             }
             self.isSearching = false
         }

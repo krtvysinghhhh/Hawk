@@ -56,7 +56,7 @@ public final class YouTubeSource: MusicSourceProvider, @unchecked Sendable {
             throw HawkError.invalidResponse(response.statusCode)
         }
 
-        return parseSearchResults(from: data)
+        return try parseSearchResults(from: data)
     }
 
     // MARK: - Stream Resolution
@@ -164,9 +164,12 @@ public final class YouTubeSource: MusicSourceProvider, @unchecked Sendable {
         ]
     }
 
-    private func parseSearchResults(from data: Data) -> [Song] {
+    func parseSearchResults(from data: Data) throws -> [Song] {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return []
+            throw HawkError.decodeError("YouTube Music search returned malformed JSON")
+        }
+        guard json["contents"] != nil || json["continuationContents"] != nil else {
+            throw HawkError.decodeError("YouTube Music search response did not contain search contents")
         }
 
         var results: [Song] = []
