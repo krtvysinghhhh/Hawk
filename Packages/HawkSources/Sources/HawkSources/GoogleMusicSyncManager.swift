@@ -707,7 +707,8 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
 
             for p in playlists {
                 guard generation == accountGeneration, isConnected else { throw CancellationError() }
-                let tracks = try await fetchPlaylistMusicTracks(playlistId: p.id, accessToken: token)
+                let fetchedPlaylist = try await fetchPlaylistMusicTracks(playlistId: p.id, accessToken: token)
+                let tracks = fetchedPlaylist.songs
                 guard generation == accountGeneration, isConnected else { throw CancellationError() }
                 guard !tracks.isEmpty else { continue }
 
@@ -734,18 +735,7 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
                     providerCollectionID: p.id,
                     title: p.title,
                     sourceURL: URL(string: "https://www.youtube.com/playlist?list=\(p.id)"),
-                    occurrences: tracks.enumerated().map { index, song in
-                        ConnectedTrackOccurrence(
-                            id: "\(p.id):\(index):\(song.id)",
-                            providerTrackID: song.id,
-                            position: index,
-                            title: song.title,
-                            artist: song.artist,
-                            duration: song.duration,
-                            artworkURL: song.artworkURL,
-                            sourceURL: URL(string: "https://www.youtube.com/watch?v=\(song.id)")
-                        )
-                    }
+                    occurrences: fetchedPlaylist.occurrences
                 ))
             }
 
@@ -851,8 +841,9 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
         return playlists
     }
 
-    private func fetchPlaylistMusicTracks(playlistId: String, accessToken: String) async throws -> [Song] {
+    private func fetchPlaylistMusicTracks(playlistId: String, accessToken: String) async throws -> (songs: [Song], occurrences: [ConnectedTrackOccurrence]) {
         var songs: [Song] = []
+        var occurrences: [ConnectedTrackOccurrence] = []
         var nextPageToken: String? = nil
         var pageCount = 0
         let maxPages = 100
@@ -889,11 +880,24 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
             }
 
             for item in items {
-                guard let snippet = item["snippet"] as? [String: Any],
-                      let title = snippet["title"] as? String,
-                      title != "Private video" && title != "Deleted video",
-                      let contentDetails = item["contentDetails"] as? [String: Any],
-                      let videoId = contentDetails["videoId"] as? String else { continue }
+                guard let snippet = item["snippet"] as? [String: Any] else { continue }
+                let title = snippet["title"] as? String ?? "Unavailable item"
+                let position = snippet["position"] as? Int ?? occurrences.count
+                let occurrenceID = item["id"] as? String ?? "\(playlistId):\(position)"
+                let contentDetails = item["contentDetails"] as? [String: Any]
+                guard title != "Private video", title != "Deleted video",
+                      let videoId = contentDetails?["videoId"] as? String else {
+                    occurrences.append(ConnectedTrackOccurrence(
+                        id: occurrenceID,
+                        providerTrackID: contentDetails?["videoId"] as? String,
+                        position: position,
+                        title: title,
+                        artist: "Unavailable",
+                        duration: 0,
+                        isAvailable: false
+                    ))
+                    continue
+                }
 
                 let channelTitle = snippet["videoOwnerChannelTitle"] as? String ?? snippet["channelTitle"] as? String ?? "Unknown Artist"
                 let artist = channelTitle.replacingOccurrences(of: " - Topic", with: "").trimmingCharacters(in: .whitespaces)
@@ -925,6 +929,16 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
                     sourceId: "youtube"
                 )
                 songs.append(song)
+                occurrences.append(ConnectedTrackOccurrence(
+                    id: occurrenceID,
+                    providerTrackID: videoId,
+                    position: position,
+                    title: title,
+                    artist: artist,
+                    duration: song.duration,
+                    artworkURL: artworkURL,
+                    sourceURL: URL(string: "https://www.youtube.com/watch?v=\(videoId)")
+                ))
             }
 
             nextPageToken = json["nextPageToken"] as? String
@@ -932,7 +946,7 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
 
         if nextPageToken != nil { throw HawkError.networkError("Google playlist exceeded the safe pagination ceiling") }
 
-        return songs
+        return (songs, occurrences)
     }
 
     private func fetchLikedMusic(accessToken: String) async throws -> [Song] {
