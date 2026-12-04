@@ -39,6 +39,9 @@ targets:
         LSRequiresIPhoneOS: true
         UIBackgroundModes:
         - audio
+        - fetch
+        BGTaskSchedulerPermittedIdentifiers:
+        - com.hawk.music.connected-libraries-refresh
         UILaunchScreen: {}
         UIRequiredDeviceCapabilities:
         - arm64
