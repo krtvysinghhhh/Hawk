@@ -21,7 +21,7 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
     public private(set) var syncedSongsCount: Int = 0
 
     public var isAutoSyncEnabled: Bool {
-        get { UserDefaults.standard.bool(forKey: "hawk_google_auto_sync") }
+        get { UserDefaults.standard.object(forKey: "hawk_google_auto_sync") as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: "hawk_google_auto_sync") }
     }
 
@@ -29,6 +29,15 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
     private let httpClient = HawkHttpClient.shared
     private var webAuthenticationSession: ASWebAuthenticationSession?
     private var accountGeneration: UInt64 = 0
+    private let engine = ConnectedLibrarySyncEngine()
+    public private(set) var activeAccount: ConnectedLibraryAccount?
+    private struct GoogleAdapter: ConnectedLibraryAdapter {
+        let account: ConnectedLibraryAccount
+        let load: @MainActor @Sendable () async throws -> [ConnectedCollection]
+        func fetchPage(cursor: String?) async throws -> ConnectedLibraryPage {
+            ConnectedLibraryPage(collections: try await load(), nextCursor: nil)
+        }
+    }
     private var authenticationContinuation: CheckedContinuation<Void, Error>?
     private var authenticationDeadline: Task<Void, Never>?
     private var tokenExchangeTask: Task<Void, Never>?
@@ -38,6 +47,7 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
         let accessToken: String
         let refreshToken: String?
         let expiry: TimeInterval
+        var subject: String? = nil
     }
 
     private func readCredentials() async throws -> Credentials? {
@@ -269,13 +279,14 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
 
             if let email = email, let token = token, !token.isEmpty {
                 self.accountEmail = email
+                self.activeAccount = credentials?.subject.map { ConnectedLibraryAccount(provider: .youtube, stableAccountID: $0) }
                 self.isConnected = true
             } else {
                 self.isConnected = false
             }
 
             let lastTime = UserDefaults.standard.double(forKey: "hawk_google_last_sync_timestamp")
-            if lastTime > 0 {
+            if lastTime > 0, self.activeAccount != nil {
                 self.lastSyncDate = Date(timeIntervalSince1970: lastTime)
             }
         }
@@ -478,21 +489,33 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
         email: String,
         accessToken: String,
         refreshToken: String? = nil,
-        expiresIn: TimeInterval = 3600
+        expiresIn: TimeInterval = 3600, subject: String? = nil
     ) async throws {
         accountGeneration &+= 1
         let generation = accountGeneration
         let expiryTimestamp = Date().addingTimeInterval(expiresIn).timeIntervalSince1970
-        let credentials = Credentials(email: email, accessToken: accessToken, refreshToken: refreshToken, expiry: expiryTimestamp)
+        let credentials = Credentials(email: email, accessToken: accessToken, refreshToken: refreshToken, expiry: expiryTimestamp, subject: subject)
         try await keychain.save(key: "google_credentials_v1", data: JSONEncoder().encode(credentials))
         guard generation == accountGeneration else { throw CancellationError() }
 
+        if let old = activeAccount, old.stableAccountID != subject {
+            try await engine.disconnect(account: old, purge: true)
+            guard generation == accountGeneration else { throw CancellationError() }
+        }
+        activeAccount = subject.map { ConnectedLibraryAccount(provider: .youtube, stableAccountID: $0) }
+        lastSyncDate = nil
+        UserDefaults.standard.removeObject(forKey: "hawk_google_last_sync_timestamp")
+        isSyncing = false
         self.accountEmail = email
         self.isConnected = true
         self.syncStatusMessage = "Connected as \(email)"
     }
 
     public func disconnect() async {
+        let disconnectedAccount = activeAccount
+        activeAccount = nil
+        isConnected = false
+        UserDefaults.standard.removeObject(forKey: "hawk_google_last_sync_timestamp")
         accountGeneration &+= 1
         tokenExchangeTask?.cancel()
         webAuthenticationSession?.cancel()
@@ -502,6 +525,10 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
         for key in ["google_credentials_v1", "google_account_email", "google_access_token", "google_refresh_token", "google_token_expiry", "yt_cookie"] {
             do { try await keychain.delete(key: key) }
             catch { deletionErrors.append(error.localizedDescription) }
+        }
+        if let disconnectedAccount {
+            do { try await engine.disconnect(account: disconnectedAccount, purge: true) }
+            catch { deletionErrors.append("provider snapshot: \(error.localizedDescription)") }
         }
 
         self.accountEmail = nil
@@ -585,7 +612,7 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
 
         let expiresIn = json["expires_in"] as? Double ?? 3600
         let newExpiry = Date().addingTimeInterval(expiresIn).timeIntervalSince1970
-        let refreshed = Credentials(email: credentials.email, accessToken: newAccessToken, refreshToken: json["refresh_token"] as? String ?? credentials.refreshToken, expiry: newExpiry)
+        let refreshed = Credentials(email: credentials.email, accessToken: newAccessToken, refreshToken: json["refresh_token"] as? String ?? credentials.refreshToken, expiry: newExpiry, subject: credentials.subject)
         try await keychain.save(key: "google_credentials_v1", data: JSONEncoder().encode(refreshed))
         guard generation == accountGeneration else { throw CancellationError() }
 
@@ -644,17 +671,14 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
 
         let refreshToken = json["refresh_token"] as? String
         let expiresIn = json["expires_in"] as? Double ?? 3600
-        let email = (try? await fetchGoogleUserEmail(accessToken: accessToken)) ?? "Google User"
+        guard let profile = try await fetchProfile(accessToken: accessToken) else { throw HawkError.networkError("Google identity unavailable") }
         try Task.checkCancellation()
         guard generation == accountGeneration else { throw CancellationError() }
-        try await connectWithToken(email: email, accessToken: accessToken, refreshToken: refreshToken, expiresIn: expiresIn)
-
-        if isAutoSyncEnabled {
-            await syncNow()
-        }
+        try await connectWithToken(email: profile.email, accessToken: accessToken, refreshToken: refreshToken, expiresIn: expiresIn, subject: profile.id)
+        await syncNow()
     }
 
-    private func fetchGoogleUserEmail(accessToken: String) async throws -> String? {
+    private func fetchProfile(accessToken: String) async throws -> (email: String, id: String)? {
         guard let url = URL(string: "https://www.googleapis.com/oauth2/v2/userinfo") else { return nil }
         var req = URLRequest(url: url)
         req.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
@@ -662,10 +686,10 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
         guard let (data, resp) = try? await URLSession.shared.data(for: req),
               let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let email = json["email"] as? String else {
+              let id = json["id"] as? String, !id.isEmpty, let email = json["email"] as? String else {
             return nil
         }
-        return email
+        return (email, id)
     }
 
     // MARK: - YouTube Music Library Synchronisation (Music-Only Scope & Robust Pagination)
@@ -680,74 +704,107 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
         isSyncing = true
         syncStatusMessage = "Syncing YouTube Music library..."
 
-        let token: String
+        defer { if generation == accountGeneration { isSyncing = false } }
         do {
-            token = try await getValidAccessToken()
+            let token = try await getValidAccessToken()
+            guard generation == accountGeneration, isConnected else { throw CancellationError() }
+            if activeAccount == nil {
+                guard let profile = try await fetchProfile(accessToken: token),
+                      var credentials = try await readCredentials(),
+                      credentials.accessToken == token, generation == accountGeneration else { throw CancellationError() }
+                credentials.subject = profile.id
+                try await keychain.save(key: "google_credentials_v1", data: JSONEncoder().encode(credentials))
+                guard generation == accountGeneration else { throw CancellationError() }
+                activeAccount = ConnectedLibraryAccount(provider: .youtube, stableAccountID: profile.id)
+            }
+            guard let account = activeAccount else { throw CancellationError() }
+            let result = try await engine.sync(adapter: GoogleAdapter(account: account) { [self] in
+                try await self.fetchSnapshot(token: token, generation: generation, stableAccountID: account.stableAccountID)
+            })
+            guard generation == accountGeneration, isConnected else { return }
+            syncedPlaylistsCount = result.filter { $0.providerCollectionID != "liked-music" }.count
+            syncedSongsCount = result.reduce(0) { $0 + $1.occurrences.count }
+            lastSyncDate = Date()
+            UserDefaults.standard.set(lastSyncDate?.timeIntervalSince1970, forKey: "hawk_google_last_sync_timestamp")
+            syncStatusMessage = "Sync complete: \(syncedPlaylistsCount) playlists, \(syncedSongsCount) entries."
         } catch {
-            isSyncing = false
-            syncStatusMessage = "Authentication error: \(error.localizedDescription)"
-            return
+            guard generation == accountGeneration else { return }
+            if error as? ConnectedLibrarySyncError == .paginationLimit {
+                syncStatusMessage = "Partial results at the provider limit. Previous library retained."
+            } else if ConnectedLibraryFailure.classify(error) == .offline {
+                syncStatusMessage = "Offline. Previous library retained."
+            } else {
+                syncStatusMessage = "Sync incomplete. Previous library retained. " + error.localizedDescription
+            }
+        }
+    }
+
+    private func fetchSnapshot(token: String, generation: UInt64, stableAccountID: String) async throws -> [ConnectedCollection] {
+        // 1. Fetch User Playlists with Pagination
+        let playlists = try await fetchUserMusicPlaylists(accessToken: token)
+
+        var stagedCollections: [ConnectedCollection] = []
+
+        for p in playlists {
+            guard generation == accountGeneration, isConnected else { throw CancellationError() }
+            let fetchedPlaylist = try await fetchPlaylistMusicTracks(playlistId: p.id, accessToken: token)
+            try Task.checkCancellation()
+            stagedCollections.append(ConnectedCollection(
+                provider: .youtube,
+                stableAccountID: stableAccountID,
+                providerCollectionID: p.id,
+                title: p.title,
+                sourceURL: URL(string: "https://www.youtube.com/playlist?list=\(p.id)"),
+                occurrences: fetchedPlaylist.occurrences
+            ))
         }
 
-        do {
-            // 1. Fetch User Playlists with Pagination
-            let playlists = try await fetchUserMusicPlaylists(accessToken: token)
-            var totalSyncedPlaylists = 0
-            var totalSyncedSongs = 0
-
-            for p in playlists {
-                guard generation == accountGeneration, isConnected else { throw CancellationError() }
-                let tracks = try await fetchPlaylistMusicTracks(playlistId: p.id, accessToken: token)
-                guard generation == accountGeneration, isConnected else { throw CancellationError() }
-                guard !tracks.isEmpty else { continue }
-
-                // Check existing playlists to avoid duplication and preserve local user additions
-                let stableId = "google.youtube.playlist.\(p.id)"
-                let existing = await PlaylistStore.shared.getAllPlaylists()
-                let match = existing.first(where: { $0.id == stableId })
-                    ?? existing.first(where: { $0.title == p.title && $0.title.hasPrefix("YT Music: ") })
-                var merged = match?.songs ?? []
-                for track in tracks where !merged.contains(where: { $0.canonicalKey == track.canonicalKey || $0.id == track.id }) {
-                    merged.append(track)
-                }
-                let synced = Playlist(id: stableId, title: p.title, songs: merged, dateCreated: match?.dateCreated ?? Date())
-                guard generation == accountGeneration, isConnected else { throw CancellationError() }
-                try await PlaylistStore.shared.importPlaylist(synced)
-                if let legacy = match, legacy.id != stableId {
-                    try await PlaylistStore.shared.deletePlaylist(id: legacy.id)
-                }
-                totalSyncedPlaylists += 1
-                totalSyncedSongs += tracks.count
+        // 2. Fetch Liked Music Tracks (Strict Category: Music)
+        let likedTracks = try await fetchLikedMusic(accessToken: token)
+        try Task.checkCancellation()
+        stagedCollections.append(ConnectedCollection(
+            provider: .youtube,
+            stableAccountID: stableAccountID,
+            providerCollectionID: "liked-music",
+            title: "YouTube Likes (Music)",
+            sourceURL: URL(string: "https://www.youtube.com/playlist?list=LL"),
+            occurrences: likedTracks.enumerated().map { index, song in
+                ConnectedTrackOccurrence(
+                    id: "liked:\(index):\(song.id)",
+                    providerTrackID: song.id,
+                    position: index,
+                    title: song.title,
+                    artist: song.artist,
+                    duration: song.duration,
+                    artworkURL: song.artworkURL,
+                    sourceURL: URL(string: "https://www.youtube.com/watch?v=\(song.id)")
+                )
             }
+        ))
 
-            // 2. Fetch Liked Music Tracks (Strict Category: Music)
-            let likedTracks = try await fetchLikedMusic(accessToken: token)
-            for track in likedTracks {
-                guard generation == accountGeneration, isConnected else { throw CancellationError() }
-                try await PlaylistStore.shared.addSong(to: Playlist.favoritesId, song: track)
-                totalSyncedSongs += 1
-            }
+        guard generation == accountGeneration, isConnected else { throw CancellationError() }
+        return stagedCollections
+    }
 
-            self.syncedPlaylistsCount = totalSyncedPlaylists
-            self.syncedSongsCount = totalSyncedSongs
-            self.lastSyncDate = Date()
-            UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "hawk_google_last_sync_timestamp")
-
-            self.syncStatusMessage = "Sync complete: \(totalSyncedPlaylists) playlists, \(totalSyncedSongs) tracks."
-        } catch {
-            self.syncStatusMessage = "Sync failed: \(error.localizedDescription)"
-        }
-
-        self.isSyncing = false
+    /// Refreshes only when connected, enabled, and the last successful snapshot is stale.
+    @discardableResult
+    public func refreshIfStale(maxAge: TimeInterval = 6 * 60 * 60) async -> Bool {
+        guard isConnected, isAutoSyncEnabled, !isSyncing else { return true }
+        if let lastSyncDate, Date().timeIntervalSince(lastSyncDate) < maxAge { return true }
+        let previous = lastSyncDate
+        await syncNow()
+        return lastSyncDate != nil && lastSyncDate != previous
     }
 
     private func fetchUserMusicPlaylists(accessToken: String) async throws -> [(id: String, title: String)] {
         var playlists: [(id: String, title: String)] = []
         var nextPageToken: String? = nil
+        var visited = Set<String>()
         var pageCount = 0
         let maxPages = 100 // explicit safety ceiling; truncation is an error
 
         repeat {
+            try Task.checkCancellation()
             pageCount += 1
             var urlString = "https://www.googleapis.com/youtube/v3/playlists?part=snippet,contentDetails&mine=true&maxResults=50"
             if let token = nextPageToken {
@@ -781,11 +838,11 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
             for item in items {
                 guard let id = item["id"] as? String,
                       let snippet = item["snippet"] as? [String: Any],
-                      let title = snippet["title"] as? String else { continue }
+                      let title = snippet["title"] as? String else { throw ConnectedLibrarySyncError.nonAuthoritative }
                 playlists.append((id: id, title: "YT Music: \(title)"))
             }
 
-            nextPageToken = json["nextPageToken"] as? String
+            nextPageToken = try Self.nextCursor(json, visited: &visited)
         } while nextPageToken != nil && pageCount < maxPages
 
         if nextPageToken != nil { throw HawkError.networkError("Google playlists exceeded the safe pagination ceiling") }
@@ -793,13 +850,16 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
         return playlists
     }
 
-    private func fetchPlaylistMusicTracks(playlistId: String, accessToken: String) async throws -> [Song] {
+    private func fetchPlaylistMusicTracks(playlistId: String, accessToken: String) async throws -> (songs: [Song], occurrences: [ConnectedTrackOccurrence]) {
         var songs: [Song] = []
+        var occurrences: [ConnectedTrackOccurrence] = []
         var nextPageToken: String? = nil
+        var visited = Set<String>()
         var pageCount = 0
         let maxPages = 100
 
         repeat {
+            try Task.checkCancellation()
             pageCount += 1
             var urlString = "https://www.googleapis.com/youtube/v3/playlistItems?part=snippet,contentDetails&playlistId=\(playlistId)&maxResults=50"
             if let token = nextPageToken {
@@ -831,11 +891,24 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
             }
 
             for item in items {
-                guard let snippet = item["snippet"] as? [String: Any],
-                      let title = snippet["title"] as? String,
-                      title != "Private video" && title != "Deleted video",
-                      let contentDetails = item["contentDetails"] as? [String: Any],
-                      let videoId = contentDetails["videoId"] as? String else { continue }
+                guard let snippet = item["snippet"] as? [String: Any] else { throw ConnectedLibrarySyncError.nonAuthoritative }
+                let title = snippet["title"] as? String ?? "Unavailable item"
+                let position = snippet["position"] as? Int ?? occurrences.count
+                let occurrenceID = item["id"] as? String ?? "\(playlistId):\(position)"
+                let contentDetails = item["contentDetails"] as? [String: Any]
+                guard title != "Private video", title != "Deleted video",
+                      let videoId = contentDetails?["videoId"] as? String else {
+                    occurrences.append(ConnectedTrackOccurrence(
+                        id: occurrenceID,
+                        providerTrackID: contentDetails?["videoId"] as? String,
+                        position: position,
+                        title: title,
+                        artist: "Unavailable",
+                        duration: 0,
+                        isAvailable: false
+                    ))
+                    continue
+                }
 
                 let channelTitle = snippet["videoOwnerChannelTitle"] as? String ?? snippet["channelTitle"] as? String ?? "Unknown Artist"
                 let artist = channelTitle.replacingOccurrences(of: " - Topic", with: "").trimmingCharacters(in: .whitespaces)
@@ -867,29 +940,45 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
                     sourceId: "youtube"
                 )
                 songs.append(song)
+                occurrences.append(ConnectedTrackOccurrence(
+                    id: occurrenceID,
+                    providerTrackID: videoId,
+                    position: position,
+                    title: title,
+                    artist: artist,
+                    duration: song.duration,
+                    artworkURL: artworkURL,
+                    sourceURL: URL(string: "https://www.youtube.com/watch?v=\(videoId)")
+                ))
             }
 
-            nextPageToken = json["nextPageToken"] as? String
+            nextPageToken = try Self.nextCursor(json, visited: &visited)
         } while nextPageToken != nil && pageCount < maxPages
 
         if nextPageToken != nil { throw HawkError.networkError("Google playlist exceeded the safe pagination ceiling") }
 
-        return songs
+        return (songs, occurrences)
+    }
+
+    static func nextCursor(_ json: [String: Any], visited: inout Set<String>) throws -> String? {
+        guard let raw = json["nextPageToken"] else { return nil }
+        guard let token = raw as? String, !token.isEmpty else { throw ConnectedLibrarySyncError.nonAuthoritative }
+        guard visited.insert(token).inserted else { throw ConnectedLibrarySyncError.cursorLoop }
+        return token
     }
 
     private func fetchLikedMusic(accessToken: String) async throws -> [Song] {
+        var rawCount = 0
         var songs: [Song] = []
         var nextPageToken: String? = nil
+        var visited = Set<String>()
         var pageCount = 0
         let maxPages = 100
 
         repeat {
+            try Task.checkCancellation()
             pageCount += 1
-            var urlString = "https://www.googleapis.com/youtube/v3/videos?part=snippet,contentDetails&myRating=like&videoCategoryId=10&maxResults=50"
-            if let token = nextPageToken {
-                urlString += "&pageToken=\(token)"
-            }
-            guard let url = URL(string: urlString) else { throw HawkError.networkError("Invalid Google liked-music page URL") }
+            guard let url = Self.likedMusicRequestURL(pageToken: nextPageToken) else { throw HawkError.networkError("Invalid Google liked-music page URL") }
 
             var req = URLRequest(url: url)
             req.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
@@ -914,10 +1003,12 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
                 throw HawkError.invalidResponse(http.statusCode)
             }
 
+            rawCount += items.count
+            guard rawCount < 1_000 else { throw ConnectedLibrarySyncError.paginationLimit }
             for item in items {
                 guard let id = item["id"] as? String,
                       let snippet = item["snippet"] as? [String: Any],
-                      let title = snippet["title"] as? String else { continue }
+                      let title = snippet["title"] as? String else { throw ConnectedLibrarySyncError.nonAuthoritative }
 
                 let channelTitle = snippet["channelTitle"] as? String ?? "Unknown Artist"
                 let artist = channelTitle.replacingOccurrences(of: " - Topic", with: "").trimmingCharacters(in: .whitespaces)
@@ -926,7 +1017,7 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
                     title: title,
                     channelOrArtist: channelTitle,
                     duration: 210,
-                    categoryId: "10"
+                    categoryId: snippet["categoryId"] as? String
                 )
 
                 guard classificationResult.classification.isPlayableSong else {
@@ -951,12 +1042,24 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
                 songs.append(song)
             }
 
-            nextPageToken = json["nextPageToken"] as? String
+            nextPageToken = try Self.nextCursor(json, visited: &visited)
         } while nextPageToken != nil && pageCount < maxPages
 
         if nextPageToken != nil { throw HawkError.networkError("Google liked music exceeded the safe pagination ceiling") }
 
         return songs
+    }
+
+    /// `videoCategoryId` is intentionally absent: YouTube only permits that filter with `chart`, not `myRating`.
+    public static func likedMusicRequestURL(pageToken: String?) -> URL? {
+        var components = URLComponents(string: "https://www.googleapis.com/youtube/v3/videos")
+        components?.queryItems = [
+            URLQueryItem(name: "part", value: "snippet,contentDetails"),
+            URLQueryItem(name: "myRating", value: "like"),
+            URLQueryItem(name: "maxResults", value: "50")
+        ]
+        if let pageToken { components?.queryItems?.append(URLQueryItem(name: "pageToken", value: pageToken)) }
+        return components?.url
     }
 
     // MARK: - PKCE Cryptography Helpers (RFC 7636)

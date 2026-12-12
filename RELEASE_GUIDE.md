@@ -2,7 +2,7 @@
 
 ## Get the IPA
 
-Use an iPhone or iPad running iOS 17 or later. Download `HAWK-1.5.1-build.9-unsigned.ipa` and its checksum from the successful release workflow artifact, then save the IPA in Files. SideStore signs this otherwise unsigned artifact during installation.
+Use an iPhone or iPad running iOS 17 or later. Download `HAWK-1.6.0-build.10-unsigned.ipa` and its checksum from the successful release workflow artifact, then save the IPA in Files. SideStore signs this otherwise unsigned artifact during installation.
 
 ## Prepare SideStore
 
@@ -13,7 +13,7 @@ If SideStore already opens and refreshes itself on this device, go straight to i
 1. Connect the device to Wi-Fi and connect LocalDevVPN.
 2. Open SideStore → **My Apps**. Tap **+** and choose **HAWK.ipa** from Files.
 3. Let SideStore sign and install HAWK. For an update, use the same Apple Account and install over the existing app to preserve its local data.
-4. Launch HAWK and check **Library → Settings → About HAWK → Version** for **1.5.1 (Build 9)**.
+4. Launch HAWK and check **Library → Settings → About HAWK → Version** for **1.6.0 (Build 10)**.
 5. Check the expiry counter in SideStore → **My Apps** and refresh before it expires. Free-account provisioning normally lasts seven days. [SideStore FAQ](https://docs.sidestore.io/docs/faq.html)
 
 ## Troubleshooting
@@ -24,7 +24,7 @@ If SideStore already opens and refreshes itself on this device, go straight to i
 | Developer Mode is required | Open Settings → Privacy & Security → Developer Mode, enable it, restart and confirm on the device. |
 | Installation or refresh cannot reach the device | Check Wi-Fi and LocalDevVPN, then try refreshing SideStore itself. If that also fails, use the official troubleshooting guide before retrying HAWK. |
 | The installer reports a missing keyring entry | Record which installer showed it and at which step. If it was during SideStore setup, complete account sign-in in that installer and verify SideStore can refresh itself. The message alone does not identify a HAWK code error. |
-| HAWK still shows Build 8 or earlier | Check the downloaded filename and workflow source, then import the Build 9 IPA again using the same SideStore account. |
+| HAWK still shows Build 9 or earlier | Check the downloaded filename and workflow source, then import the Build 10 IPA again using the same SideStore account. |
 
 [Official install and trust steps](https://docs.sidestore.io/docs/installation/install.html) · [SideStore troubleshooting](https://docs.sidestore.io/docs/troubleshooting/common-issues.html)
 

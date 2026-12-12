@@ -6,6 +6,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## 1.6.0 Build 10 — Connected Libraries candidate
+
+- Added transactional, account-isolated connected-library snapshots with exact occurrence ordering, duplicates, unavailable entries, source attribution and stale-write rejection.
+- Added Settings → Connected Libraries, foreground/manual/opportunistic background YouTube refresh, explicit freshness and confirmed disconnect cleanup.
+- Corrected the YouTube likes request to comply with the official `videos.list(myRating=like)` contract.
+- Added an on-device HAWK Recommendations shelf with artist diversity and hide feedback.
+- Kept Spotify account sync default-off pending approved production access; supported playlist-link import remains available.
+- Added deterministic pagination, rollback, idempotency, account isolation, disconnect-race, error-classification and ranking coverage.
+
 ## 1.5.1 Build 9 — 2026-12-04
 
 - Provider search now distinguishes legitimate empty results from malformed provider payloads.
@@ -228,7 +237,7 @@ Release gates still requiring macOS or hardware are stated in `TEST_REPORT.md`; 
 - **Audio & Playback:**
   - AVFoundation dual-player engine with studio crossfade (0–12s).
   - True 9-state playback machine (`idle`, `loading`, `buffering`, `ready`, `playing`, `paused`, `seeking`, `ended`, `failed`).
-  - JioSaavn live DES decryption with key `38346591`.
+  - JioSaavn legacy stream compatibility without documenting embedded cryptographic material.
   - YouTube Music high-bitrate audio streaming with SAPISIDHASH signature authentication.
   - 3-tier queue management (`userQueue`, `context`, `autoplay`).
   - Lock Screen Control Center integration (`MPNowPlayingInfoCenter`, `MPRemoteCommandCenter`).
