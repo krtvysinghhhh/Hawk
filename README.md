@@ -1,23 +1,31 @@
-# HAWK
+# HAWK 1.6.0 · Build 10 · Connected Libraries
 
-HAWK is a SwiftUI music player for iPhone and iPad running iOS 17 or later. It brings local music, playlists, online search and playback into one library. Google account sync is optional.
+**Unsigned device candidate** for arm64 iPhones running iOS 17.0 or newer. Bundle ID `com.hawk.music`. This branch hosts the downloads. Development continues in [PR #2](https://github.com/krtvysinghhhh/Hawk/pull/2).
 
-## HAWK 1.6.0 release candidate
+[Download ZIP with checksum](https://github.com/krtvysinghhhh/Hawk/raw/candidate-build-10/HAWK-Build10.zip) · [Download IPA](https://github.com/krtvysinghhhh/Hawk/raw/candidate-build-10/HAWK-1.6.0-build.10-unsigned.ipa) · [SHA-256](https://github.com/krtvysinghhhh/Hawk/raw/candidate-build-10/HAWK-1.6.0-build.10-unsigned.ipa.sha256)
 
-Build 10 adds Connected Libraries, official YouTube account import, transactional provider snapshots and on-device HAWK recommendations. Spotify account sync remains disabled pending provider approval. CI produces an unsigned SideStore-ready IPA after every verified commit. [Connected Libraries contract](CONNECTED_LIBRARIES.md) · [Release notes](RELEASE_NOTES.md) · [SideStore guide](SIDESTORE_GUIDE.md)
+| File | Bytes | SHA-256 |
+|---|---:|---|
+| IPA | 2,124,699 | `72b94dc9c01213537fd11574391c3c8c3303cec1d0f0c7ad22abbd6874c0f8bf` |
+| ZIP | 2,106,473 | `7d5e17183a5de77d94d6f0f7897c073c6ff422e8d52a3c993256c21c222741a8` |
 
-## Major features
+## Install with SideStore
 
-- Durable playback-session recovery with corruption rejection and bounded disk writes.
-- Managed local-file import with metadata, embedded artwork caching, albums and artists.
-- Background downloads with progress, pause/resume, cancellation, retry and integrity checks.
-- Local-first Home and Search plus versioned JSON and M3U/M3U8 playlist portability.
-- Adaptive iPhone 12 Now Playing layout and full-width Library/mini-player interactions.
+1. Download the ZIP to Downloads and extract it once. Keep the IPA intact. In Terminal, open the extracted folder and run `shasum -a 256 -c HAWK-1.6.0-build.10-unsigned.ipa.sha256`. Proceed only if it reports OK.
+2. Transfer the IPA to Files on the iPhone. In your configured SideStore installation, open My Apps → + and select the IPA. SideStore must sign it before installation.
+3. For an upgrade, keep the same signing account and app identity. Back up important playlists first. Stop if prompted to delete the existing installation. In-place migration still needs device validation.
+4. Check Library → Settings → About HAWK for 1.6.0 (Build 10). See the [setup guide](SIDESTORE_GUIDE.md).
 
-## Development and validation
+## Changes and limits
 
-The app entry points are in `App/`. The eight Swift modules under `Packages/` cover models and storage, networking, credentials, sources, playback, lyrics, statistics and UI. Run `swift test` for the package regression suite. Open `HAWK.xcodeproj` to build the iOS app. [Build guide](BUILD_GUIDE.md)
+Google imports now stage provider snapshots separately from personal favourites and playlists. Account filtering uses Google IDs. Malformed and looping pagination fail closed. At 1,000 raw likes the entire refresh is withheld to protect the previous snapshot. A first import can therefore remain empty. Legacy personal copies remain untouched.
 
-The macOS CI gate runs the complete Swift package tests, regenerates the Xcode project and compiles an unsigned arm64 iOS Release build. Physical-device upgrade, endurance, live OAuth and CarPlay remain separate release gates. [Test report](TEST_REPORT.md) · [Performance report](PERFORMANCE_REPORT.md) · [Security report](SECURITY_REPORT.md)
+Automatic refresh targets six-hour staleness and depends on iOS scheduling. Sync Now is available in Connected Libraries. On-device recommendations have deterministic tie ordering. Spotify account sync remains disabled pending approval. [Provider coverage](CONNECTED_LIBRARIES.md)
 
-[Changelog](CHANGELOG.md) · [Privacy](PRIVACY.md) · [GPLv3 license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)
+## Evidence
+
+[Source commit](https://github.com/krtvysinghhhh/Hawk/commit/033ca00f65b78d16b5a9485120eda92b07585a14) · [Hosted CI](https://github.com/krtvysinghhhh/Hawk/actions/runs/48979852411)
+
+56 tests passed, including mixed-account rollback and malformed cursor coverage. XcodeGen, generic iOS Release build, packaging and artifact upload passed. CoreData XPC errors appeared in test logs despite zero test failures. IPA ZIP integrity, metadata, arm64 executable, unsigned status and SHA-256 verified separately.
+
+Pending checks include simulator accessibility, physical iPhone 12 upgrade, live OAuth and provider sync, background refresh, offline recovery, playback endurance, Instruments and CarPlay. No device performance numbers are claimed. This candidate has not been cleared for production distribution.
