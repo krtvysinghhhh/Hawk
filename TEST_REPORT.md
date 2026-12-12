@@ -30,6 +30,24 @@
 | Spotify live integration | Not applicable | Disabled pending approval |
 | Build 11 and corrected-device retest | Not applicable | No binary change |
 
+## Physical validation retry · 2026-12-12
+
+The owner reported a connected iPhone. Device discovery remains **Blocked** in this session. Linux x86_64 has no exposed USB bus, usbmuxd socket, Apple tools or Mac control bridge. The terminal-phone source checkout is present but cannot run here. No launch, installation, authentication, profiling or device setting changes occurred. No performance samples were collected.
+
+**Automated test passed** for repeat `sha256sum -c *.sha256`, `unzip -tq *.ipa` and comparison of App, Packages, Tests, Configuration and project.yml against 033ca00f. No new Swift test run.
+
+Run this read-only discovery check in the Mac session before installation. Only the count is displayed. A successful count still requires confirming device model, pairing and installed build locally.
+
+```bash
+(
+  set -eo pipefail
+  test "$(uname -s)" = Darwin || exit 1
+  xcodebuild -version
+  xcrun devicectl list devices --json-output - --quiet |
+    python3 -c 'import json,sys; print("Devices listed:", len(json.load(sys.stdin)["result"]["devices"]))'
+)
+```
+
 ## Core Data investigation
 
 The hosted job emitted ten instances of `CoreData: error: Failed to create NSXPCConnection`, five `CoreData: XPC: sendMessage: failed #0` through `#4` attempts and `CoreData: XPC: Unable to sendMessage: to server`. The xctest timestamps span 13:29:59.906–13:30:09.099. This starts before the first suite finishes and overlaps the queue stress test. Buffered output cannot identify a causal test. [Earlier job](https://github.com/krtvysinghhhh/Hawk/actions/runs/47403087197/job/145286635534) also logged ten connection failures with 54 passing tests.
