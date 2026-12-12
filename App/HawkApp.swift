@@ -20,8 +20,8 @@ import BackgroundTasks
         BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.connectedLibrariesRefresh, using: nil) { task in
             guard let refreshTask = task as? BGAppRefreshTask else { task.setTaskCompleted(success: false); return }
             Task { @MainActor in
-                await GoogleMusicSyncManager.shared.refreshIfStale()
-                refreshTask.setTaskCompleted(success: true)
+                let success = await GoogleMusicSyncManager.shared.refreshIfStale()
+                refreshTask.setTaskCompleted(success: success)
             }
         }
         return true

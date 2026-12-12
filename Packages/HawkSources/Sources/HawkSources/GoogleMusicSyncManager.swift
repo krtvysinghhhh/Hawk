@@ -21,7 +21,7 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
     public private(set) var syncedSongsCount: Int = 0
 
     public var isAutoSyncEnabled: Bool {
-        get { UserDefaults.standard.bool(forKey: "hawk_google_auto_sync") }
+        get { UserDefaults.standard.object(forKey: "hawk_google_auto_sync") as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: "hawk_google_auto_sync") }
     }
 
@@ -729,7 +729,13 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
             syncStatusMessage = "Sync complete: \(syncedPlaylistsCount) playlists, \(syncedSongsCount) entries."
         } catch {
             guard generation == accountGeneration else { return }
-            syncStatusMessage = "Sync incomplete. Previous library retained. " + error.localizedDescription
+            if error as? ConnectedLibrarySyncError == .paginationLimit {
+                syncStatusMessage = "Partial results at the provider limit. Previous library retained."
+            } else if ConnectedLibraryFailure.classify(error) == .offline {
+                syncStatusMessage = "Offline. Previous library retained."
+            } else {
+                syncStatusMessage = "Sync incomplete. Previous library retained. " + error.localizedDescription
+            }
         }
     }
 
@@ -781,19 +787,24 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
     }
 
     /// Refreshes only when connected, enabled, and the last successful snapshot is stale.
-    public func refreshIfStale(maxAge: TimeInterval = 6 * 60 * 60) async {
-        guard isConnected, isAutoSyncEnabled, !isSyncing else { return }
-        if let lastSyncDate, Date().timeIntervalSince(lastSyncDate) < maxAge { return }
+    @discardableResult
+    public func refreshIfStale(maxAge: TimeInterval = 6 * 60 * 60) async -> Bool {
+        guard isConnected, isAutoSyncEnabled, !isSyncing else { return true }
+        if let lastSyncDate, Date().timeIntervalSince(lastSyncDate) < maxAge { return true }
+        let previous = lastSyncDate
         await syncNow()
+        return lastSyncDate != nil && lastSyncDate != previous
     }
 
     private func fetchUserMusicPlaylists(accessToken: String) async throws -> [(id: String, title: String)] {
         var playlists: [(id: String, title: String)] = []
         var nextPageToken: String? = nil
+        var visited = Set<String>()
         var pageCount = 0
         let maxPages = 100 // explicit safety ceiling; truncation is an error
 
         repeat {
+            try Task.checkCancellation()
             pageCount += 1
             var urlString = "https://www.googleapis.com/youtube/v3/playlists?part=snippet,contentDetails&mine=true&maxResults=50"
             if let token = nextPageToken {
@@ -831,7 +842,7 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
                 playlists.append((id: id, title: "YT Music: \(title)"))
             }
 
-            nextPageToken = json["nextPageToken"] as? String
+            nextPageToken = try Self.nextCursor(json, visited: &visited)
         } while nextPageToken != nil && pageCount < maxPages
 
         if nextPageToken != nil { throw HawkError.networkError("Google playlists exceeded the safe pagination ceiling") }
@@ -843,10 +854,12 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
         var songs: [Song] = []
         var occurrences: [ConnectedTrackOccurrence] = []
         var nextPageToken: String? = nil
+        var visited = Set<String>()
         var pageCount = 0
         let maxPages = 100
 
         repeat {
+            try Task.checkCancellation()
             pageCount += 1
             var urlString = "https://www.googleapis.com/youtube/v3/playlistItems?part=snippet,contentDetails&playlistId=\(playlistId)&maxResults=50"
             if let token = nextPageToken {
@@ -939,7 +952,7 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
                 ))
             }
 
-            nextPageToken = json["nextPageToken"] as? String
+            nextPageToken = try Self.nextCursor(json, visited: &visited)
         } while nextPageToken != nil && pageCount < maxPages
 
         if nextPageToken != nil { throw HawkError.networkError("Google playlist exceeded the safe pagination ceiling") }
@@ -947,13 +960,23 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
         return (songs, occurrences)
     }
 
+    static func nextCursor(_ json: [String: Any], visited: inout Set<String>) throws -> String? {
+        guard let raw = json["nextPageToken"] else { return nil }
+        guard let token = raw as? String, !token.isEmpty else { throw ConnectedLibrarySyncError.nonAuthoritative }
+        guard visited.insert(token).inserted else { throw ConnectedLibrarySyncError.cursorLoop }
+        return token
+    }
+
     private func fetchLikedMusic(accessToken: String) async throws -> [Song] {
+        var rawCount = 0
         var songs: [Song] = []
         var nextPageToken: String? = nil
+        var visited = Set<String>()
         var pageCount = 0
         let maxPages = 100
 
         repeat {
+            try Task.checkCancellation()
             pageCount += 1
             guard let url = Self.likedMusicRequestURL(pageToken: nextPageToken) else { throw HawkError.networkError("Invalid Google liked-music page URL") }
 
@@ -980,6 +1003,8 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
                 throw HawkError.invalidResponse(http.statusCode)
             }
 
+            rawCount += items.count
+            guard rawCount < 1_000 else { throw ConnectedLibrarySyncError.paginationLimit }
             for item in items {
                 guard let id = item["id"] as? String,
                       let snippet = item["snippet"] as? [String: Any],
@@ -1017,7 +1042,7 @@ public final class GoogleMusicSyncManager: NSObject, ASWebAuthenticationPresenta
                 songs.append(song)
             }
 
-            nextPageToken = json["nextPageToken"] as? String
+            nextPageToken = try Self.nextCursor(json, visited: &visited)
         } while nextPageToken != nil && pageCount < maxPages
 
         if nextPageToken != nil { throw HawkError.networkError("Google liked music exceeded the safe pagination ceiling") }

@@ -44,3 +44,9 @@ The fixture adapter and shared sync engine cover pagination, atomic publication,
 ## Verification boundary
 
 Automated fixtures can validate sync semantics without provider credentials. Live OAuth, provider approval, upstream mutations, background scheduling, physical-device accessibility, performance and network recovery require the signed candidate on an authorized iPhone and are reported separately.
+
+### Build 10 verification notes
+
+Google account snapshots use the authenticated Google user ID. Existing credentials lacking that ID require a successful online identity lookup on the first refresh. Legacy personal playlist copies remain untouched because their ownership cannot be inferred safely. A response reaching 1,000 raw likes is treated as ambiguous even if exactly complete. This blocks publication of the entire refresh, including playlists, until coverage can be established. The previous snapshot remains visible if available.
+
+Pending live validation includes OAuth migration, background scheduling and expiration, account switching, provider quota and retention behavior, and the iPhone 12 upgrade. Spotify stays disabled pending independent approval.

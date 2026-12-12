@@ -6,7 +6,7 @@ public struct ConnectedLibrariesSettingsView: View {
     @State private var collections: [ConnectedCollection] = []
     @State private var showingDisconnect = false
     @State private var errorMessage: String?
-    @AppStorage("hawk_connected_libraries_auto_sync") private var autoSync = true
+    @AppStorage("hawk_google_auto_sync") private var autoSync = true
 
     public init() {}
 
@@ -33,6 +33,7 @@ public struct ConnectedLibrariesSettingsView: View {
                         Label(google.isSyncing ? "Syncing…" : "Sync Now", systemImage: "arrow.clockwise")
                     }
                     .disabled(google.isSyncing)
+                    if let status = google.syncStatusMessage { Text(status).font(.footnote) }
                     Button("Reconnect") {
                         Task { await connectGoogle() }
                     }
@@ -84,6 +85,7 @@ public struct ConnectedLibrariesSettingsView: View {
             }
         }
         .navigationTitle("Connected Libraries")
+        .task(id: google.lastSyncDate) { await reloadCollections() }
         .task(id: google.activeAccount) {
             google.isAutoSyncEnabled = autoSync
             await reloadCollections()

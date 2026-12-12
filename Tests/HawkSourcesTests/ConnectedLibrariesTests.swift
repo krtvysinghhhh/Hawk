@@ -183,4 +183,14 @@ final class ConnectedLibrariesTests: XCTestCase {
             XCTAssertEqual(snapshot, [original])
         }
     }
+
+    @MainActor
+    func testGoogleCursorRejectsMalformedAndRepeatedTokens() throws {
+        var visited = Set<String>()
+        let page = ["nextPageToken": "abc"]
+        XCTAssertEqual(try GoogleMusicSyncManager.nextCursor(page, visited: &visited), "abc")
+        XCTAssertThrowsError(try GoogleMusicSyncManager.nextCursor(page, visited: &visited))
+        XCTAssertThrowsError(try GoogleMusicSyncManager.nextCursor(["nextPageToken": 1], visited: &visited))
+        XCTAssertNil(try GoogleMusicSyncManager.nextCursor([:], visited: &visited))
+    }
 }

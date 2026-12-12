@@ -250,11 +250,15 @@ public struct HawkRecommendationSignal: Sendable {
 public enum HawkRecommendationEngine {
     public static func rank(_ signals: [HawkRecommendationSignal], limit: Int = 20, now: Date = Date()) -> [Song] {
         let eligible = signals.filter { !$0.isHidden }
-        let scored = eligible.map { signal -> (Song, Double) in
+        var scored: [(Song, Double)] = eligible.map { signal -> (Song, Double) in
             let ageDays = signal.lastPlayed.map { max(0, now.timeIntervalSince($0) / 86_400) } ?? 30
             let recency = max(0, 30 - ageDays) / 30
             return (signal.song, log1p(Double(max(0, signal.playCount))) + recency)
-        }.sorted { lhs, rhs in lhs.1 == rhs.1 ? lhs.0.id < rhs.0.id : lhs.1 > rhs.1 }
+        }
+        scored.sort { lhs, rhs in
+            if lhs.1 == rhs.1 { return lhs.0.id < rhs.0.id }
+            return lhs.1 > rhs.1
+        }
         var artistCounts: [String: Int] = [:]
         var result: [Song] = []
         for (song, _) in scored where result.count < max(0, limit) {
