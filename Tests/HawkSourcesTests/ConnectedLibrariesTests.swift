@@ -166,4 +166,21 @@ final class ConnectedLibrariesTests: XCTestCase {
         XCTAssertEqual(ConnectedLibraryFailure.classify(status: 429, retryAfter: "12"), .rateLimited(retryAfter: 12))
         XCTAssertEqual(ConnectedLibraryFailure.classify(URLError(.notConnectedToInternet)), .offline)
     }
+
+    func testMixedAccountAndDuplicateCollectionRollback() async throws {
+        let a = ConnectedLibraryAccount(provider: .youtube, stableAccountID: "a")
+        let b = ConnectedLibraryAccount(provider: .youtube, stableAccountID: "b")
+        let store = temporaryStore()
+        let original = collection(account: a, occurrences: [])
+        try await store.replaceSnapshot(for: a, with: [original])
+        for invalid in [[collection(account: b, occurrences: [])], [original, original]] {
+            let adapter = FixtureAdapter(account: a, pages: [.init(collections: invalid, nextCursor: nil)])
+            do {
+                _ = try await ConnectedLibrarySyncEngine(store: store).sync(adapter: adapter)
+                XCTFail("Invalid snapshot committed")
+            } catch ConnectedLibrarySyncError.nonAuthoritative {}
+            let snapshot = await store.collections(for: a)
+            XCTAssertEqual(snapshot, [original])
+        }
+    }
 }

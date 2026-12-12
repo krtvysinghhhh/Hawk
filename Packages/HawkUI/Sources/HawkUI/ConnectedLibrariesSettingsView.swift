@@ -65,7 +65,7 @@ public struct ConnectedLibrariesSettingsView: View {
                     Text("No connected collections imported yet")
                         .foregroundStyle(.secondary)
                 } else {
-                    ForEach(collections) { collection in
+                    ForEach(collections.filter { $0.stableAccountID == google.activeAccount?.stableAccountID && $0.provider == .youtube }) { collection in
                         VStack(alignment: .leading, spacing: 4) {
                             Text(collection.title)
                             Text("\(collection.occurrences.count) items · \(collection.provider.rawValue.capitalized) · Read-only")
@@ -84,7 +84,7 @@ public struct ConnectedLibrariesSettingsView: View {
             }
         }
         .navigationTitle("Connected Libraries")
-        .task {
+        .task(id: google.activeAccount) {
             google.isAutoSyncEnabled = autoSync
             await reloadCollections()
         }
@@ -112,7 +112,6 @@ public struct ConnectedLibrariesSettingsView: View {
     private func connectGoogle() async {
         do {
             try await google.startGoogleSignIn()
-            await google.syncNow()
             await reloadCollections()
         } catch {
             errorMessage = error.localizedDescription
@@ -121,6 +120,10 @@ public struct ConnectedLibrariesSettingsView: View {
 
     @MainActor
     private func reloadCollections() async {
-        collections = await ConnectedLibraryStore.shared.allCollections()
+        collections = []
+        guard let account = google.activeAccount else { return }
+        let snapshot = await ConnectedLibraryStore.shared.collections(for: account)
+        guard google.activeAccount == account else { return }
+        collections = snapshot
     }
 }

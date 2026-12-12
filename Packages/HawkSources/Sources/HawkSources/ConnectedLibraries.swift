@@ -157,6 +157,10 @@ public actor ConnectedLibraryStore {
     }
 
     public func replaceSnapshot(for account: ConnectedLibraryAccount, with collections: [ConnectedCollection]) throws {
+        guard collections.allSatisfy({ $0.provider == account.provider && $0.stableAccountID == account.stableAccountID }),
+              Set(collections.map(\.providerCollectionID)).count == collections.count else {
+            throw ConnectedLibrarySyncError.nonAuthoritative
+        }
         var candidate = collectionsByAccount
         candidate[account.storageKey] = collections
         try persist(candidate)
@@ -202,18 +206,22 @@ public actor ConnectedLibrarySyncEngine {
                 let page = try await adapter.fetchPage(cursor: cursor)
                 guard page.isAuthoritative else { throw ConnectedLibrarySyncError.nonAuthoritative }
                 staged.append(contentsOf: page.collections)
-                guard let next = page.nextCursor else { return staged }
+                guard let next = page.nextCursor else {
+                    try Task.checkCancellation()
+                    guard generations[key, default: 0] == generation else { throw ConnectedLibrarySyncError.disconnected }
+                    try await store.replaceSnapshot(for: adapter.account, with: staged)
+                    return staged
+                }
                 guard visited.insert(next).inserted else { throw ConnectedLibrarySyncError.cursorLoop }
                 cursor = next
             }
             throw ConnectedLibrarySyncError.paginationLimit
         }
         inFlight[key] = task
-        defer { inFlight[key] = nil }
-        let staged = try await task.value
-        guard generations[key, default: 0] == generation else { throw ConnectedLibrarySyncError.disconnected }
-        try await store.replaceSnapshot(for: adapter.account, with: staged)
-        return staged
+        defer {
+            if generations[key, default: 0] == generation { inFlight[key] = nil }
+        }
+        return try await task.value
     }
 
     public func disconnect(account: ConnectedLibraryAccount, purge: Bool) async throws {
@@ -246,7 +254,7 @@ public enum HawkRecommendationEngine {
             let ageDays = signal.lastPlayed.map { max(0, now.timeIntervalSince($0) / 86_400) } ?? 30
             let recency = max(0, 30 - ageDays) / 30
             return (signal.song, log1p(Double(max(0, signal.playCount))) + recency)
-        }.sorted { $0.1 > $1.1 }
+        }.sorted { lhs, rhs in lhs.1 == rhs.1 ? lhs.0.id < rhs.0.id : lhs.1 > rhs.1 }
         var artistCounts: [String: Int] = [:]
         var result: [Song] = []
         for (song, _) in scored where result.count < max(0, limit) {
