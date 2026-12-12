@@ -1,3 +1,43 @@
+# HAWK 1.6.0 Build 10 validation · 2026-12-12
+
+**Delay release.** No physical or simulator tests executed. Each status applies to every check in its row. Prior reports below are historical only.
+
+[PR #2](https://github.com/krtvysinghhhh/Hawk/pull/2) source 033ca00f65b78d16b5a9485120eda92b07585a14. Clean candidate-build-10 worktree at 7866d2a92b00f44786e467db6cf9816a68ea10b4 before documentation edits. The distribution adds only README, IPA, checksum and ZIP. [Source CI job](https://github.com/krtvysinghhhh/Hawk/actions/runs/48979852411/job/150649901239) used Xcode 26.6 (17F113), Apple Swift 6.3.3 targeting arm64 macOS. CI evidence was reviewed, not rerun on the distribution commit.
+
+| Checks | Status | Evidence or prerequisite |
+|---|---|---|
+| Candidate parent, IPA hash, ZIP integrity, embedded version, bundle, architecture and unsigned executable | Automated test passed | [Binary verification](IPA_VERIFICATION_REPORT.md) |
+| Swift package tests, XcodeGen, generic iOS Release, packaging and artifact upload | Automated test passed | 56/56, zero failures. Connected Libraries 13, other Sources 13, HTTP failure 4, Core 6, lyrics 2, networking 2, playback 10, security 3, stats 3 |
+| Fixture pagination, cursor loop, malformed cursor, partial rollback, mixed-account rejection, ordering, duplicates, unavailable entries, repeat import, account isolation, disconnect cleanup, late response, request construction, error classification and ranking | Automated test passed | ConnectedLibrariesTests in the job above. No live account evidence |
+| Local Mac model, OS, Xcode, Swift, Console, Instruments, Mirroring and terminal-phone | Blocked | Linux x86_64 workspace. No Mac bridge, Apple toolchain or executable terminal-phone. Source checkout alone requires Apple silicon and Xcode |
+| iPhone 12 identity, iOS, trust, Developer Mode, battery, storage and installed HAWK version | Blocked | No device bridge, USB bus or usbmuxd socket. Recheck IPA on receiving Mac before signing |
+| Debug build, simulator build and simulator tests | Blocked | Apple SDK unavailable locally. Hosted Release is separate |
+| In-place upgrade, local files, playlist order, downloads, position, queue, shuffle, repeat, search history and account preservation | Blocked | Need existing installation and matching signing identity |
+| Fresh install | Not tested | No disposable target. Do not uninstall existing app |
+| Cold, warm and repeat launches, termination and restoration without autoplay | Blocked | Physical target unavailable |
+| Live Google consent, identity, likes, owned playlists, source counts, pagination, duplicates, order, 1,000+ likes, manual refresh and upstream addition/removal | Blocked | No authorized live session. See [coverage limits](CONNECTED_LIBRARIES.md) |
+| Token refresh, relaunch, termination, reconnect, disconnect, Keychain/cache purge, local data protection, switch A to B | Blocked | Requires authorized accounts and approval before destructive checks |
+| Wi-Fi loss, Airplane Mode, offline launch, browsing, search, local playback and network recovery | Blocked | Requires reachable phone and setting confirmation |
+| Early/middle/final cancellation, concurrent refresh, foreground staleness, background scheduling, execution and expiration | Blocked | App/HawkApp.swift lines 20–33 register and submit a request. No explicit expiration handler there. Observe completion and cancellation on device |
+| Live provider timeout, malformed payload, authentication failure and transaction protection | Blocked | Requires controlled provider conditions. Fixture classification alone is insufficient |
+| Home, Explore, Search, Library, Settings, personalized/cache/fallback shelves, hide feedback, search cancellation, provider failures and full-row taps | Blocked | Device UI unavailable |
+| Local audio, JSON/M3U preview, import, order, export, download progress/pause/resume/retry/cancel/removal | Blocked | Requires disposable device fixtures and permission before removal |
+| Player fit without scrolling, transport, seek, shuffle, repeat, queue, lyrics, EQ, crossfade, gapless, rapid input and large queues | Blocked | Physical playback unavailable |
+| Background/locked playback, lock screen and Control Center commands, interruptions, headphone/Bluetooth removal and 30-minute endurance | Blocked | Requires phone and audio hardware |
+| VoiceOver labels/navigation, Dynamic Type range, both appearances, contrast, Reduce Motion, target sizes, truncation, overlap and screenshots | Blocked | Requires accessible iPhone 12 and reversible settings changes |
+| Launch, sync, search, memory, CPU, energy and large-library responsiveness | Blocked | [Performance evidence](PERFORMANCE_REPORT.md) |
+| CarPlay | Blocked | No authorized target |
+| Spotify live integration | Not applicable | Disabled pending approval |
+| Build 11 and corrected-device retest | Not applicable | No binary change |
+
+## Core Data investigation
+
+The hosted job emitted ten instances of `CoreData: error: Failed to create NSXPCConnection`, five `CoreData: XPC: sendMessage: failed #0` through `#4` attempts and `CoreData: XPC: Unable to sendMessage: to server`. The xctest timestamps span 13:29:59.906–13:30:09.099. This starts before the first suite finishes and overlaps the queue stress test. Buffered output cannot identify a causal test. [Earlier job](https://github.com/krtvysinghhhh/Hawk/actions/runs/47403087197/job/145286635534) also logged ten connection failures with 54 passing tests.
+
+No direct CoreData imports, NSPersistent references or SwiftData use found in tracked Swift. ConnectedLibraries.swift lines 166–179 persist snapshots by atomic file write. Session round-trip and corruption rejection passed. No crash, failed save, migration failure, corruption or thread violation identified in the reviewed output. Host/framework noise is plausible, origin unproven. Repeat isolated suites under Xcode with Console process attribution and compare actual device saves after termination before closing. No source fix justified by these messages.
+
+---
+
 # HAWK 1.5 verification status
 
 ## Build 10 Connected Libraries candidate

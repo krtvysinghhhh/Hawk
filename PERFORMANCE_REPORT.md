@@ -1,3 +1,11 @@
+# Build 10 · 2026-12-12
+
+**Blocked** for all iPhone measurements. Zero samples for cold/warm launch, first and incremental sync, local search, peak/steady memory, idle/play/search/sync CPU, energy, large-library responsiveness and 30-minute endurance. Record device OS, thermal state, network, workload size, intervals and repetitions with Instruments. Report timing in ms or s, memory in MiB, CPU in percent and energy using the recorded instrument scale.
+
+Hosted XCTest reported 10.999 s for 56 tests, including 10.605 s for testQueueMutationInvariantsUnderLoad. This is host test duration only. [Evidence](TEST_REPORT.md)
+
+---
+
 # HAWK 1.5 Performance Report
 
 ## Build 10 design impact

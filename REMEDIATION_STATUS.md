@@ -1,3 +1,9 @@
+# Build 10 · Delay release
+
+[Validation matrix](TEST_REPORT.md). No confirmed new application defect or binary change. Investigate background expiration, first import at the likes cap, migration and account purge on hardware. Core Data XPC attribution unresolved. Keep Spotify disabled, PR open and publication on hold.
+
+---
+
 # Remediation execution status
 
 Baseline commit: `8abf1bc1b068884c23711c8b55958b55aec23278`.

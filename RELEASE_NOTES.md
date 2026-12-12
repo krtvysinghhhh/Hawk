@@ -6,4 +6,4 @@ The shared engine stages complete paginated responses before atomic publication,
 
 The Home screen gains on-device HAWK Recommendations using eligible local listening/library signals, artist diversity and persistent hide feedback.
 
-Candidate status: automated macOS/Xcode verification, exact commit, IPA checksum and physical-device evidence must be recorded before release publication.
+[Validation](TEST_REPORT.md) covers 56 passing hosted tests and the verified unsigned IPA. Physical validation is blocked. At 1,000 raw likes the whole refresh is withheld, including playlists. An initial import may remain empty. No official release approved.
