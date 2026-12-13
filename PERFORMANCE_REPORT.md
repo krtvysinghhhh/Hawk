@@ -1,4 +1,19 @@
+# HAWK 1.6.1 Build 11 · internal validation
+
+Physical measurements blocked. No samples of import latency, memory, CPU, launch, energy or endurance. The synthetic 1,001-row test checks correctness only.
+
+## Historical record
+
 # HAWK 1.5 Performance Report
+
+## Build 10 design impact
+
+- Provider pages are staged in memory and written once per complete authoritative account snapshot.
+- Concurrent refreshes coalesce per account; stale writes are rejected after account changes.
+- Foreground auto-sync is freshness-gated at six hours; iOS background refresh is opportunistic.
+- HAWK recommendation ranking is on-device and bounded to the current local signal set.
+
+Initial/import refresh time, request count, memory, CPU, launch/search latency and responsiveness while syncing remain **not tested** until the checksum-verified candidate runs on the physical iPhone 12 with valid Instruments access.
 
 ## Build 9 impact
 

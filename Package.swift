@@ -84,7 +84,7 @@ let package = Package(
         .testTarget(name: "HawkCoreTests", dependencies: ["HawkCore"], path: "Tests/HawkCoreTests"),
         .testTarget(name: "HawkSecurityTests", dependencies: ["HawkSecurity"], path: "Tests/HawkSecurityTests"),
         .testTarget(name: "HawkNetworkingTests", dependencies: ["HawkNetworking", "HawkCore"], path: "Tests/HawkNetworkingTests"),
-        .testTarget(name: "HawkSourcesTests", dependencies: ["HawkSources", "HawkCore"], path: "Tests/HawkSourcesTests"),
+        .testTarget(name: "HawkSourcesTests", dependencies: ["HawkSources", "HawkCore", "HawkSecurity"], path: "Tests/HawkSourcesTests"),
         .testTarget(name: "HawkPlaybackTests", dependencies: ["HawkPlayback", "HawkCore", "HawkSources"], path: "Tests/HawkPlaybackTests"),
         .testTarget(name: "HawkLyricsTests", dependencies: ["HawkLyrics", "HawkCore"], path: "Tests/HawkLyricsTests"),
         .testTarget(name: "HawkStatsTests", dependencies: ["HawkStats", "HawkCore"], path: "Tests/HawkStatsTests")

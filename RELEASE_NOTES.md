@@ -1,13 +1,15 @@
-# HAWK 1.5.1 — Search Diagnostics
+# HAWK 1.6.1 Build 11 · internal validation
 
-Build 9 fixes a confirmed search-diagnostics defect: malformed provider responses could previously appear identical to a legitimate empty search. Provider failures are now classified as offline, timeout, authentication, server, parsing or unavailable, while successful local or remote results remain visible.
+Internal candidate. Spotify account sync and Spotify link imports are unavailable. Existing independent file imports remain. No approval to distribute. Check [limitations](PROVIDER_CAPABILITIES.md).
 
-HAWK 1.5 makes the offline library dependable as the centre of the app. A relaunch restores the selected track, position, queue context, shuffle and repeat without starting audio unexpectedly. Search publishes imported, downloaded and saved tracks immediately, then merges cancellable provider responses.
+## Historical record
 
-Physical iPhone 12 validation on 4 December 2026 confirmed launch/relaunch, preserved user data, personalized Home shelves, Explore loading, local search, full-row Library navigation, the non-scrolling Now Playing layout, transport controls, lyrics, a populated large queue and restoration of the track at 0:58 with shuffle and repeat enabled after force termination. Settings reported Google / YouTube Music as connected.
+# HAWK 1.6.0 Build 10 — Connected Libraries
 
-Provider-only search returned no results for a known query, but the session did not expose a diagnostic sufficient to identify a reproducible source defect. Local import fixtures, full download-state coverage, airplane mode, accessibility variants, interruptions, Bluetooth/headphone route removal, Control Center/lock-screen commands, 30-minute endurance, Instruments metrics and CarPlay remain unverified or blocked. No source change was made from this pass.
+Build 10 introduces a fresh Connected Libraries design. YouTube likes and accessible owned playlists can refresh after connection, on demand, when stale in the foreground, and opportunistically through iOS background refresh. Provider collections are read-only and remain separate from HAWK-owned playlists, favourites, history, downloads and playback state.
 
-Build: **1.5.1 (9)**. Release implementation commit: `d0a9c429c2182cfdcb2edd5a3907a87bfee48de2`. CI: [run 46](https://github.com/krtvysinghhhh/Hawk/actions/runs/47311959075). The 2,019,350-byte IPA remains unsigned for SideStore signing; SHA-256: `06e0624817912dec6395331ce3a056de1afcbc00eeb28b81051dfa06f5da7336`.
+The shared engine stages complete paginated responses before atomic publication, preserves order, duplicate occurrences and unavailable entries, coalesces refreshes, isolates accounts, retains the last good snapshot on failure, and rejects late writes after disconnect. YouTube generated mixes are explicitly unsupported by the official API. Spotify account sync remains release-disabled until its use case and quota access are approved.
 
-Release-readiness verdict: **promising physical-device candidate, not fully release-verified** until the remaining hardware, network, accessibility, endurance and performance gates are completed.
+The Home screen gains on-device HAWK Recommendations using eligible local listening/library signals, artist diversity and persistent hide feedback.
+
+Candidate status: automated macOS/Xcode verification, exact commit, IPA checksum and physical-device evidence must be recorded before release publication.

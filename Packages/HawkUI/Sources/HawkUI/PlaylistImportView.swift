@@ -71,7 +71,7 @@ public struct PlaylistImportView: View {
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundColor(HawkTheme.textPrimary)
 
-                    TextField("https://open.spotify.com/playlist/...", text: $urlInput)
+                    TextField("https://example.org/music.m3u", text: $urlInput)
                         .padding()
                         .background(HawkTheme.cardBackground)
                         .cornerRadius(12)
@@ -81,7 +81,7 @@ public struct PlaylistImportView: View {
                         .textInputAutocapitalization(.never)
 #endif
 
-                    Text("Supports Spotify playlist metadata and public HTTPS M3U/M3U8 or HAWK JSON files.")
+                    Text("Supports public HTTPS M3U/M3U8 or HAWK JSON files.")
                         .font(.caption)
                         .foregroundColor(HawkTheme.textTertiary)
 
