@@ -56,7 +56,7 @@ public struct ConnectedLibrariesSettingsView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-                Text("Account sync is disabled in release builds until HAWK has an approved Spotify use case and quota mode. Existing user-supplied Spotify playlist links remain available through playlist import.")
+                Text("Spotify account sync and playlist links are unavailable. Import your own M3U or HAWK JSON files from Playlists.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

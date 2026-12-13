@@ -25,8 +25,8 @@ targets:
         CFBundleDisplayName: HAWK
         CFBundleName: HAWK
         CFBundleIdentifier: com.hawk.music
-        CFBundleShortVersionString: 1.6.0
-        CFBundleVersion: '10'
+        CFBundleShortVersionString: 1.6.1
+        CFBundleVersion: '11'
         CFBundleURLTypes:
         - CFBundleTypeRole: Editor
           CFBundleURLName: com.hawk.music

@@ -83,7 +83,7 @@ final class SafeRedirectSessionDelegate: NSObject, URLSessionTaskDelegate, @unch
     }
 }
 
-/// Universal playlist import and export architecture supporting Spotify, YouTube, M3U/M3U8, and JSON,
+/// Universal playlist import and export architecture supporting M3U/M3U8, and JSON,
 /// with HLS manifest isolation, advanced SSRF/DNS-rebinding protection, and DoS payload caps.
 public enum UniversalPlaylistImporter {
 
@@ -357,10 +357,9 @@ public enum UniversalPlaylistImporter {
     // MARK: - Safe URL Importer
     public static func fetchTracksFromURL(_ urlString: String) async throws -> (title: String, tracks: [(title: String, artist: String, duration: TimeInterval)]) {
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let spotifyId = SpotifyImporter.extractPlaylistId(from: trimmed) {
-            let meta = try await SpotifyImporter.fetchPlaylist(playlistId: spotifyId)
-            let trackList = meta.tracks.map { ($0.title, $0.artist, $0.duration) }
-            return (meta.title, trackList)
+        let host = URL(string: trimmed)?.host?.lowercased() ?? ""
+        if trimmed.lowercased().hasPrefix("spotify:") || host == "spotify.com" || host.hasSuffix(".spotify.com") || host == "spotify.link" {
+            throw HawkError.networkError("Spotify link imports are unavailable. Choose an M3U or HAWK JSON file.")
         }
 
         guard let url = URL(string: trimmed), url.scheme?.lowercased() == "https" else {

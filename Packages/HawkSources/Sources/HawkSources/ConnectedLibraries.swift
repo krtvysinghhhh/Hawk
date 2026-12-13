@@ -58,6 +58,13 @@ public struct ConnectedTrackOccurrence: Codable, Identifiable, Hashable, Sendabl
     public let artworkURL: URL?
     public let sourceURL: URL?
     public let isAvailable: Bool
+    public var explicit: Bool?
+    public var albumID: String?
+    public var artistIDs: [String]?
+    public var restriction: String?
+    public var ownerID: String?
+    public var collaborative: Bool?
+    public var snapshotID: String?
 
     public init(id: String, providerTrackID: String?, position: Int, title: String, artist: String, duration: TimeInterval, artworkURL: URL? = nil, sourceURL: URL? = nil, isAvailable: Bool = true) {
         self.id = id
