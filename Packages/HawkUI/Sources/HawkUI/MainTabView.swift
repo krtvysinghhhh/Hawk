@@ -951,6 +951,7 @@ struct LibraryView: View {
 
     private let librarySections: [(title: String, icon: String, color: Color, destination: AnyView)] = [
         ("Liked Songs", "heart.fill", HawkTheme.primaryAccent, AnyView(FavoritesView())),
+        ("Connected Libraries", "link", HawkTheme.primaryAccent, AnyView(ConnectedLibrariesSettingsView())),
         ("Playlists", "music.note.list", HawkTheme.primaryAccent, AnyView(PlaylistsView())),
         ("Albums", "square.stack", HawkTheme.secondaryAccent, AnyView(AlbumsView())),
         ("Artists", "music.mic", HawkTheme.secondaryAccent, AnyView(ArtistsView())),

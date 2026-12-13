@@ -1,3 +1,9 @@
+# HAWK 1.6.1 Build 11 · internal validation
+
+Direct Library navigation to connected collections, searchable YouTube item lists, background cancellation propagation and isolated Spotify API fixtures. Removed HTML extraction and cross-provider matching from Spotify links.
+
+## Historical record
+
 # Changelog — Project HAWK
 
 All notable changes to Project HAWK are documented in this file.

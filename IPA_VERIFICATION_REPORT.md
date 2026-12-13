@@ -1,3 +1,9 @@
+# HAWK 1.6.1 Build 11 · internal validation
+
+Expected HAWK-1.6.1-build.11-unsigned.ipa, com.hawk.music, arm64, minimum iOS 17. Verify artifact CRC, plist, executable, signing and checksum against the exact CI run before any installation. Build 10 is a separate artifact.
+
+## Historical record
+
 # HAWK 1.6.0 Build 10 verification
 
 | Check | Status |

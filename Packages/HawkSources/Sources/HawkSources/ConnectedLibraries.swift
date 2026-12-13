@@ -168,6 +168,7 @@ public actor ConnectedLibraryStore {
               Set(collections.map(\.providerCollectionID)).count == collections.count else {
             throw ConnectedLibrarySyncError.nonAuthoritative
         }
+        try Task.checkCancellation()
         var candidate = collectionsByAccount
         candidate[account.storageKey] = collections
         try persist(candidate)
@@ -179,6 +180,13 @@ public actor ConnectedLibraryStore {
         candidate.removeValue(forKey: account.storageKey)
         try persist(candidate)
         collectionsByAccount = candidate
+    }
+
+    func commitCollection(_ collection: ConnectedCollection, for account: ConnectedLibraryAccount) throws {
+        var current = collections(for: account)
+        current.removeAll { $0.providerCollectionID == collection.providerCollectionID }
+        current.append(collection)
+        try replaceSnapshot(for: account, with: current)
     }
 
     private func persist(_ candidate: [String: [ConnectedCollection]]) throws {
@@ -204,6 +212,7 @@ public actor ConnectedLibrarySyncEngine {
         if let task = inFlight[key] { return try await task.value }
         let generation = generations[key, default: 0]
         let pageLimit = maximumPages
+        try Task.checkCancellation()
         let task = Task<[ConnectedCollection], Error> {
             var cursor: String?
             var visited = Set<String>()
@@ -228,7 +237,9 @@ public actor ConnectedLibrarySyncEngine {
         defer {
             if generations[key, default: 0] == generation { inFlight[key] = nil }
         }
-        return try await task.value
+        return try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: { task.cancel() }
     }
 
     public func disconnect(account: ConnectedLibraryAccount, purge: Bool) async throws {

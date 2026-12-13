@@ -1,3 +1,9 @@
+# HAWK 1.6.1 Build 11 · internal validation
+
+Internal candidate. Spotify account sync and Spotify link imports are unavailable. Existing independent file imports remain. No approval to distribute. Check [limitations](PROVIDER_CAPABILITIES.md).
+
+## Historical record
+
 # HAWK 1.6.0 Build 10 — Connected Libraries
 
 Build 10 introduces a fresh Connected Libraries design. YouTube likes and accessible owned playlists can refresh after connection, on demand, when stale in the foreground, and opportunistically through iOS background refresh. Provider collections are read-only and remain separate from HAWK-owned playlists, favourites, history, downloads and playback state.

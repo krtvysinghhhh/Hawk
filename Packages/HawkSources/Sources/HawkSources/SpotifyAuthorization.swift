@@ -125,3 +125,24 @@ actor SpotifySession {
         try await vault.delete(key: key)
     }
 }
+
+/// A shipping capability cannot be unlocked by changing defaults or entering a client ID.
+public enum SpotifyConfiguration {
+    public static var diagnostic: String {
+        guard ConnectedLibraryReleasePolicy.spotifyAccountSyncEnabled else {
+            return "Disabled in this build. Mixed-service use requires independent approval."
+        }
+        return "Live authorization is not configured."
+    }
+}
+
+extension SpotifyGrant {
+    static func decode(_ data: Data, priorRefresh: String? = nil, now: Date = Date()) throws -> SpotifyGrant {
+        guard let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let access = body["access_token"] as? String, !access.isEmpty,
+              let refresh = (body["refresh_token"] as? String) ?? priorRefresh, !refresh.isEmpty,
+              let seconds = body["expires_in"] as? Int, seconds > 0,
+              (body["token_type"] as? String)?.lowercased() == "bearer" else { throw SpotifyIssue.expired }
+        return SpotifyGrant(access: access, refresh: refresh, expiry: now.addingTimeInterval(Double(seconds)))
+    }
+}

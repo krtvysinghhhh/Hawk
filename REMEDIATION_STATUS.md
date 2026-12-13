@@ -1,3 +1,9 @@
+# HAWK 1.6.1 Build 11 · internal validation
+
+Delay. Legacy link import reached open.spotify.com/embed and parsed __NEXT_DATA__ even with account sync disabled. Reproduce by tracing UniversalPlaylistImporter.fetchTracksFromURL for a playlist link on Build 10. Build 11 rejects those links before network access. No claim of live OAuth or device verification.
+
+## Historical record
+
 # Remediation execution status
 
 Baseline commit: `8abf1bc1b068884c23711c8b55958b55aec23278`.

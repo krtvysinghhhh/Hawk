@@ -126,6 +126,13 @@ struct SpotifyLibrary: Sendable {
         guard let object = item as? Object, let name = object["name"] as? String,
               let id = object["id"] as? String, !id.isEmpty, let type = object["type"] as? String,
               ["artist","album","playlist","track","episode"].contains(type) else { throw SpotifyIssue.malformed }
+        switch feed {
+        case .playlists: guard type == "playlist", SpotifyImporter.extractPlaylistId(from: "spotify:playlist:" + id) != nil else { throw SpotifyIssue.malformed }
+        case .albums: guard type == "album" else { throw SpotifyIssue.malformed }
+        case .artists, .topArtists: guard type == "artist" else { throw SpotifyIssue.malformed }
+        case .playlist: guard type == "track" || type == "episode" else { throw SpotifyIssue.malformed }
+        default: guard type == "track" else { throw SpotifyIssue.malformed }
+        }
         let album = object["album"] as? Object
         let artists = object["artists"] as? [Object] ?? []
         let images = (object["images"] ?? album?["images"]) as? [Object]
@@ -144,5 +151,94 @@ struct SpotifyLibrary: Sendable {
         row.collaborative = object["collaborative"] as? Bool
         row.snapshotID = object["snapshot_id"] as? String
         return row
+    }
+}
+
+/// A coordinator owns exactly one account lifetime. Disconnect is terminal.
+actor SpotifyRefresh {
+    struct Status: Sendable {
+        var attempted: Date
+        var successful: Date?
+        var issue: SpotifyIssue?
+    }
+
+    let account: ConnectedLibraryAccount
+    private let store: ConnectedLibraryStore
+    private let api: SpotifyLibrary
+    private var work: Task<Void, Error>?
+    private var closed = false
+    private(set) var statuses: [String: Status] = [:]
+
+    init(accountID: String, store: ConnectedLibraryStore, api: SpotifyLibrary) {
+        account = ConnectedLibraryAccount(provider: .spotify, stableAccountID: accountID)
+        self.store = store
+        self.api = api
+    }
+
+    func refresh() async throws {
+        try Task.checkCancellation()
+        guard !closed else { throw SpotifyIssue.expired }
+        if let work { return try await work.value }
+        let task = Task { try await self.run() }
+        work = task
+        defer { work = nil }
+        try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+    }
+
+    private func run() async throws {
+        for (feed, title) in [(SpotifyLibrary.Feed.saved, "Liked Songs"), (.albums, "Albums"),
+                              (.artists, "Artists"), (.playlists, "Playlists")] {
+            guard let inventory = try await update(feed, title: title), feed == .playlists else { continue }
+            let previous = await store.collections(for: account)
+            let known = Dictionary(uniqueKeysWithValues: previous.map { ($0.providerCollectionID, $0) })
+            var visible = Set<String>()
+            for playlist in inventory.occurrences {
+                try Task.checkCancellation()
+                guard let id = playlist.providerTrackID else { throw SpotifyIssue.malformed }
+                let items = SpotifyLibrary.Feed.playlist(id)
+                visible.insert(items.path)
+                if let revision = playlist.snapshotID, let existing = known[items.path],
+                   revision == existing.revision, existing.title == playlist.title { continue }
+                _ = try await update(items, title: playlist.title, revision: playlist.snapshotID)
+            }
+            try Task.checkCancellation()
+            let current = await store.collections(for: account)
+            let retained = current.filter { !$0.providerCollectionID.hasPrefix("playlists/") || visible.contains($0.providerCollectionID) }
+            if retained.count != current.count {
+                try Task.checkCancellation()
+                try await store.replaceSnapshot(for: account, with: retained)
+            }
+        }
+    }
+
+    private func update(_ feed: SpotifyLibrary.Feed, title: String, revision: String? = nil) async throws -> ConnectedCollection? {
+        try Task.checkCancellation()
+        guard !closed else { throw CancellationError() }
+        let previous = await store.collections(for: account).first { $0.providerCollectionID == feed.path }
+        try Task.checkCancellation()
+        statuses[feed.path] = Status(attempted: Date(), successful: previous?.fetchedAt)
+        do {
+            let result = try await api.read(feed, account: account, title: title, revision: revision)
+            try Task.checkCancellation()
+            guard !closed else { throw CancellationError() }
+            try await store.commitCollection(result, for: account)
+            statuses[feed.path]?.successful = result.fetchedAt
+            return result
+        } catch {
+            try Task.checkCancellation()
+            let issue = error as? SpotifyIssue ?? .unavailable
+            statuses[feed.path]?.issue = issue
+            switch issue {
+            case .expired, .limited, .quota, .offline: throw issue
+            default: return nil
+            }
+        }
+    }
+
+    func disconnect() async throws {
+        closed = true
+        work?.cancel()
+        statuses = [:]
+        try await store.purge(account: account)
     }
 }

@@ -19,17 +19,7 @@ YouTube list calls generally cost one quota unit and projects normally receive 1
 
 ## Spotify
 
-| Capability | Release behavior |
-| --- | --- |
-| Account connection | **Default off** until HAWK has an approved use case and appropriate quota mode. |
-| Development mode | Requires Premium for the app owner, permits up to five allowlisted users, and is unsuitable as a public production dependency. |
-| Saved tracks | `GET /me/tracks` with `user-library-read` is technically available when approved. |
-| Playlist discovery | `GET /me/playlists` with `playlist-read-private` returns owned/followed playlist metadata. |
-| Playlist contents | Under the 2026 development-mode rules, item access is limited to playlists the user owns or collaborates on; followed playlists may expose metadata only. |
-| Recommendations | New integrations do not receive Spotify Recommendations, Audio Features or Spotify editorial/algorithmic feeds. |
-| Existing import | User-supplied Spotify playlist-link import remains separate and available. It is not account synchronization. |
-
-The fixture adapter and shared sync engine cover pagination, atomic publication, account isolation, cancellation, stale-response rejection, disconnect cleanup, order and duplicate preservation without enabling unapproved production access.
+See [current capability matrix](PROVIDER_CAPABILITIES.md). Build 11 removes the legacy HTML importer. Account integration remains unavailable. Synthetic tests run independently of the live Google path.
 
 ## Storage and refresh guarantees
 

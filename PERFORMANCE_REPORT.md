@@ -1,3 +1,9 @@
+# HAWK 1.6.1 Build 11 · internal validation
+
+Physical measurements blocked. No samples of import latency, memory, CPU, launch, energy or endurance. The synthetic 1,001-row test checks correctness only.
+
+## Historical record
+
 # HAWK 1.5 Performance Report
 
 ## Build 10 design impact

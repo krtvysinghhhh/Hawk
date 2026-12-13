@@ -57,6 +57,9 @@ public struct ConnectedLibrariesSettingsView: View {
                         .foregroundStyle(.secondary)
                 }
                 Text("Spotify account sync and playlist links are unavailable. Import your own M3U or HAWK JSON files from Playlists.")
+                DisclosureGroup("Connection details") {
+                    Text(SpotifyConfiguration.diagnostic).font(.footnote)
+                }
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -67,13 +70,18 @@ public struct ConnectedLibrariesSettingsView: View {
                         .foregroundStyle(.secondary)
                 } else {
                     ForEach(collections.filter { $0.stableAccountID == google.activeAccount?.stableAccountID && $0.provider == .youtube }) { collection in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(collection.title)
-                            Text("\(collection.occurrences.count) items · \(collection.provider.rawValue.capitalized) · Read-only")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                        NavigationLink {
+                            ConnectedItemsView(collection: collection)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(collection.title)
+                                Text("\(collection.occurrences.count) items · YouTube · Read-only")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
                         }
-                        .accessibilityElement(children: .combine)
                     }
                 }
             }
@@ -127,5 +135,57 @@ public struct ConnectedLibrariesSettingsView: View {
         let snapshot = await ConnectedLibraryStore.shared.collections(for: account)
         guard google.activeAccount == account else { return }
         collections = snapshot
+    }
+}
+
+private struct ConnectedItemsView: View {
+    let collection: ConnectedCollection
+    @State private var query = ""
+
+    private var matches: [ConnectedTrackOccurrence] {
+        guard !query.isEmpty else { return collection.occurrences }
+        return collection.occurrences.filter {
+            $0.title.localizedCaseInsensitiveContains(query) || $0.artist.localizedCaseInsensitiveContains(query)
+        }
+    }
+
+    var body: some View {
+        Group {
+            if GoogleMusicSyncManager.shared.activeAccount?.stableAccountID != collection.stableAccountID {
+                Text("This account is no longer connected.")
+            } else {
+                let items = matches
+                List {
+                    if let url = collection.sourceURL {
+                        Link("Open playlist on YouTube", destination: url)
+                    }
+                    if items.isEmpty {
+                        Text(query.isEmpty ? "No imported items" : "No matches")
+                    }
+                    ForEach(items) { row in
+                        if row.isAvailable, let url = row.sourceURL {
+                            Link(destination: url) { label(row) }
+                                .accessibilityHint("Opens YouTube")
+                        } else {
+                            label(row)
+                        }
+                    }
+                }
+                .searchable(text: $query, prompt: "Title or artist")
+            }
+        }
+        .navigationTitle(collection.title)
+    }
+
+    private func label(_ row: ConnectedTrackOccurrence) -> some View {
+        VStack(alignment: .leading) {
+            Text(row.title)
+            Text(row.isAvailable && row.sourceURL != nil ? row.artist : "Unavailable on YouTube")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
     }
 }

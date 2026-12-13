@@ -19,10 +19,11 @@ import BackgroundTasks
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.connectedLibrariesRefresh, using: nil) { task in
             guard let refreshTask = task as? BGAppRefreshTask else { task.setTaskCompleted(success: false); return }
-            Task { @MainActor in
+            let work = Task { @MainActor in
                 let success = await GoogleMusicSyncManager.shared.refreshIfStale()
-                refreshTask.setTaskCompleted(success: success)
+                refreshTask.setTaskCompleted(success: success && !Task.isCancelled)
             }
+            refreshTask.expirationHandler = { work.cancel() }
         }
         return true
     }

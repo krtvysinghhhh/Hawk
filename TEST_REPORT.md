@@ -1,3 +1,9 @@
+# HAWK 1.6.1 Build 11 · internal validation
+
+[Hosted baseline](https://github.com/krtvysinghhhh/Hawk/actions/runs/49120993197) passed the Swift step before cancellation during subsequent build work. Check [draft PR](https://github.com/krtvysinghhhh/Hawk/pull/3) for exact candidate results. Swift fixtures exercise synthetic data only. Physical testing blocked. See [device checklist](SPOTIFY_SETUP.md).
+
+## Historical record
+
 # HAWK 1.5 verification status
 
 ## Build 10 Connected Libraries candidate
