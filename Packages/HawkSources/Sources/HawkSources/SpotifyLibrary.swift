@@ -1,6 +1,6 @@
 import Foundation
 
-/// Official endpoint shapes behind an injected transport. No live transport in Build 11.
+/// Official endpoint shapes with injectable transport.
 struct SpotifyLibrary: Sendable {
     struct Reply: Sendable {
         let status: Int
@@ -87,6 +87,9 @@ struct SpotifyLibrary: Sendable {
                 page = nested
             }
             guard let items = page["items"] as? [Any], let next = page["next"] else { throw SpotifyIssue.malformed }
+            for key in ["offset", "total"] where page[key] != nil {
+                guard let value = page[key] as? Int, value >= 0 else { throw SpotifyIssue.malformed }
+            }
             if let offset = page["offset"] as? Int, offset != rows.count { throw SpotifyIssue.conflict }
             if let count = page["total"] as? Int {
                 if let total, total != count { throw SpotifyIssue.conflict }
@@ -104,6 +107,7 @@ struct SpotifyLibrary: Sendable {
             }
         }
         try Task.checkCancellation()
+        if feed == .playlists, Set(rows.compactMap(\.providerTrackID)).count != rows.count { throw SpotifyIssue.conflict }
         if let total, rows.count != total { throw SpotifyIssue.malformed }
         return ConnectedCollection(provider: .spotify, stableAccountID: account.stableAccountID,
             providerCollectionID: feed.path, title: title, revision: revision, occurrences: rows)
@@ -165,11 +169,16 @@ actor SpotifyRefresh {
     let account: ConnectedLibraryAccount
     private let store: ConnectedLibraryStore
     private let api: SpotifyLibrary
+    private let extraFeeds: Bool
+    private let committed: @Sendable (ConnectedCollection) async -> Void
     private var work: Task<Void, Error>?
     private var closed = false
     private(set) var statuses: [String: Status] = [:]
 
-    init(accountID: String, store: ConnectedLibraryStore, api: SpotifyLibrary) {
+    init(accountID: String, store: ConnectedLibraryStore, api: SpotifyLibrary,
+         extraFeeds: Bool = false, committed: @escaping @Sendable (ConnectedCollection) async -> Void = { _ in }) {
+        self.extraFeeds = extraFeeds
+        self.committed = committed
         account = ConnectedLibraryAccount(provider: .spotify, stableAccountID: accountID)
         self.store = store
         self.api = api
@@ -186,8 +195,11 @@ actor SpotifyRefresh {
     }
 
     private func run() async throws {
-        for (feed, title) in [(SpotifyLibrary.Feed.saved, "Liked Songs"), (.albums, "Albums"),
-                              (.artists, "Artists"), (.playlists, "Playlists")] {
+        var feeds: [(SpotifyLibrary.Feed, String)] = [(.saved, "Liked Songs"), (.albums, "Albums"),
+                                                       (.artists, "Artists"), (.playlists, "Playlists")]
+        if extraFeeds { feeds += [(.recent, "Recently played"), (.topTracks, "Top tracks"), (.topArtists, "Top artists")] }
+        statuses = [:]
+        for (feed, title) in feeds {
             guard let inventory = try await update(feed, title: title), feed == .playlists else { continue }
             let previous = await store.collections(for: account)
             let known = Dictionary(uniqueKeysWithValues: previous.map { ($0.providerCollectionID, $0) })
@@ -222,10 +234,13 @@ actor SpotifyRefresh {
             try Task.checkCancellation()
             guard !closed else { throw CancellationError() }
             try await store.commitCollection(result, for: account)
+            try Task.checkCancellation()
             statuses[feed.path]?.successful = result.fetchedAt
+            await committed(result)
             return result
         } catch {
             try Task.checkCancellation()
+            if error is CancellationError { throw CancellationError() }
             let issue = error as? SpotifyIssue ?? .unavailable
             statuses[feed.path]?.issue = issue
             switch issue {

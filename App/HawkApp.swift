@@ -20,7 +20,9 @@ import BackgroundTasks
         BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.connectedLibrariesRefresh, using: nil) { task in
             guard let refreshTask = task as? BGAppRefreshTask else { task.setTaskCompleted(success: false); return }
             let work = Task { @MainActor in
-                let success = await GoogleMusicSyncManager.shared.refreshIfStale()
+                let google = await GoogleMusicSyncManager.shared.refreshIfStale()
+                let spotify = await SpotifyConnection.shared.refresh()
+                let success = google && spotify
                 refreshTask.setTaskCompleted(success: success && !Task.isCancelled)
             }
             refreshTask.expirationHandler = { work.cancel() }
@@ -72,6 +74,7 @@ struct HawkApp: App {
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active {
                         Task { await GoogleMusicSyncManager.shared.refreshIfStale() }
+                        Task { await SpotifyConnection.shared.refresh() }
                     }
                     if phase != .active {
                         Task {

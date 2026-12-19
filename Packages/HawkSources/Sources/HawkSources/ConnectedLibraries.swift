@@ -136,6 +136,7 @@ private struct ConnectedLibraryEnvelope: Codable, Sendable {
 public actor ConnectedLibraryStore {
     public static let shared = ConnectedLibraryStore()
     private let storageURL: URL
+    private let writable: Bool
     private var collectionsByAccount: [String: [ConnectedCollection]]
 
     public init(storageURL: URL? = nil) {
@@ -148,9 +149,11 @@ public actor ConnectedLibraryStore {
         }
         if let data = try? Data(contentsOf: self.storageURL),
            let envelope = try? JSONDecoder().decode(ConnectedLibraryEnvelope.self, from: data),
-           envelope.schemaVersion <= ConnectedLibraryEnvelope.currentVersion {
+           envelope.schemaVersion == ConnectedLibraryEnvelope.currentVersion {
+            writable = true
             self.collectionsByAccount = envelope.collectionsByAccount
         } else {
+            writable = !FileManager.default.fileExists(atPath: self.storageURL.path)
             self.collectionsByAccount = [:]
         }
     }
@@ -190,9 +193,9 @@ public actor ConnectedLibraryStore {
     }
 
     private func persist(_ candidate: [String: [ConnectedCollection]]) throws {
+        guard writable else { throw ConnectedLibrarySyncError.nonAuthoritative }
         let data = try JSONEncoder().encode(ConnectedLibraryEnvelope(collectionsByAccount: candidate))
         try data.write(to: storageURL, options: .atomic)
-        _ = try JSONDecoder().decode(ConnectedLibraryEnvelope.self, from: Data(contentsOf: storageURL))
     }
 }
 
@@ -266,8 +269,11 @@ public struct HawkRecommendationSignal: Sendable {
 }
 
 public enum HawkRecommendationEngine {
+    public static func isLocal(_ song: Song) -> Bool {
+        song.sourceId == "local" || (song.sourceId == nil && song.localFileURL?.isFileURL == true)
+    }
     public static func rank(_ signals: [HawkRecommendationSignal], limit: Int = 20, now: Date = Date()) -> [Song] {
-        let eligible = signals.filter { !$0.isHidden }
+        let eligible = signals.filter { !$0.isHidden && isLocal($0.song) }
         var scored: [(Song, Double)] = eligible.map { signal -> (Song, Double) in
             let ageDays = signal.lastPlayed.map { max(0, now.timeIntervalSince($0) / 86_400) } ?? 30
             let recency = max(0, 30 - ageDays) / 30
@@ -277,9 +283,11 @@ public enum HawkRecommendationEngine {
             if lhs.1 == rhs.1 { return lhs.0.id < rhs.0.id }
             return lhs.1 > rhs.1
         }
+        var seen = Set<String>()
         var artistCounts: [String: Int] = [:]
         var result: [Song] = []
         for (song, _) in scored where result.count < max(0, limit) {
+            guard seen.insert(song.canonicalKey).inserted else { continue }
             let key = song.artist.lowercased()
             guard artistCounts[key, default: 0] < 2 else { continue }
             artistCounts[key, default: 0] += 1

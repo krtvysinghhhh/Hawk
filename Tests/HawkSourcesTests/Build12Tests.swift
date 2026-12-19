@@ -47,4 +47,31 @@ final class Build12Tests: XCTestCase {
             XCTFail("Malformed total accepted")
         } catch SpotifyIssue.malformed {}
     }
+
+    func testPortablePlaylistHidesPathsAndURLs() throws {
+        let song = Song(id: "file:///private/sample", title: "Ä", artist: "曲",
+                        localFileURL: URL(fileURLWithPath: "/private/a.mp3"), mediaUri: "https://example.org/a?private")
+        let playlist = Playlist(title: "Test", songs: [song, song])
+        let bytes = try UniversalPlaylistImporter.exportToJSON(playlist: playlist)
+        XCTAssertFalse(String(decoding: bytes, as: UTF8.self).contains("private"))
+        XCTAssertFalse(UniversalPlaylistImporter.exportToM3U8(playlist: playlist).contains("private"))
+        XCTAssertEqual(try UniversalPlaylistImporter.parseJSON(data: bytes).songs.map(\.artist), ["曲", "曲"])
+    }
+
+    func testOrderedLocalMatchAtScale() throws {
+        for size in [1000, 5000, 10000] {
+            let songs = (0..<size).map { Song(id: String($0), title: "S\($0)", artist: "À") }
+            let rows = songs.reversed().map { ($0.title, "a", 0.0) }
+            let start = Date()
+            let result = try UniversalPlaylistImporter.matchLocal(rows, title: "Synthetic", catalog: songs)
+            print("Fixture local match \(size) rows \(Date().timeIntervalSince(start) * 1000) ms")
+            XCTAssertEqual(result.matchedTracks.map(\.id), songs.reversed().map(\.id))
+        }
+    }
+
+    func testInsufficientSpotifyScopes() throws {
+        let data = Data(#"{"scope":"user-library-read","access_token":"a","refresh_token":"b","expires_in":3600,"token_type":"Bearer"}"#.utf8)
+        XCTAssertThrowsError(try SpotifyHTTP.validatedGrant(data, prior: nil, history: false))
+        XCTAssertNil(SpotifyConfiguration.client)
+    }
 }

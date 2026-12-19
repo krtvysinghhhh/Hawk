@@ -9,15 +9,16 @@ enum SpotifyIssue: Error, Equatable, Sendable {
 /// One object per consent attempt. The verifier is consumed even on rejection.
 @MainActor
 final class SpotifyAuthorization {
-    static let scopes = ["user-library-read", "playlist-read-private", "playlist-read-collaborative", "user-follow-read"]
+    nonisolated static let scopes = ["user-library-read", "playlist-read-private", "playlist-read-collaborative", "user-follow-read"]
+    nonisolated static let optionalScopes = ["user-top-read", "user-read-recently-played"]
     let url: URL
     private let redirect: String
     private let clientID: String
     private var pending: (state: String, verifier: String)?
 
-    init(clientID: String, redirect: String) throws {
-        guard !clientID.isEmpty, let callback = URLComponents(string: redirect),
-              let scheme = callback.scheme, !["http", "https", "com.hawk.music"].contains(scheme.lowercased()),
+    init(clientID: String, redirect: String, includeHistory: Bool = false) throws {
+        guard !clientID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let callback = URLComponents(string: redirect),
+              let scheme = callback.scheme, [SpotifyConfiguration.scheme, "hawk-test"].contains(scheme),
               redirect == scheme + "://callback" else { throw SpotifyIssue.configuration }
         self.redirect = redirect
         self.clientID = clientID
@@ -32,7 +33,7 @@ final class SpotifyAuthorization {
             URLQueryItem(name: "client_id", value: clientID),
             URLQueryItem(name: "response_type", value: "code"),
             URLQueryItem(name: "redirect_uri", value: redirect),
-            URLQueryItem(name: "scope", value: Self.scopes.joined(separator: " ")),
+            URLQueryItem(name: "scope", value: (Self.scopes + (includeHistory ? Self.optionalScopes : [])).joined(separator: " ")),
             URLQueryItem(name: "state", value: state),
             URLQueryItem(name: "code_challenge_method", value: "S256"),
             URLQueryItem(name: "code_challenge", value: GoogleMusicSyncManager.generateCodeChallenge(from: verifier))
@@ -128,11 +129,22 @@ actor SpotifySession {
 
 /// A shipping capability cannot be unlocked by changing defaults or entering a client ID.
 public enum SpotifyConfiguration {
+    static let scheme = "com.hawk.music.spotify"
+    static let redirect = scheme + "://callback"
+    static var client: String? {
+        guard ConnectedLibraryReleasePolicy.spotifyAccountSyncEnabled,
+              let id = Bundle.main.object(forInfoDictionaryKey: "SpotifyClientID") as? String,
+              id.count == 32, id.allSatisfy({ $0.isHexDigit }),
+              let types = Bundle.main.object(forInfoDictionaryKey: "CFBundleURLTypes") as? [[String: Any]],
+              types.contains(where: { ($0["CFBundleURLSchemes"] as? [String])?.contains(scheme) == true })
+        else { return nil }
+        return id
+    }
     public static var diagnostic: String {
         guard ConnectedLibraryReleasePolicy.spotifyAccountSyncEnabled else {
             return "Disabled in this build. Mixed-service use requires independent approval."
         }
-        return "Live authorization is not configured."
+        return client == nil ? "Missing OAuth client or callback." : "Read-only access."
     }
 }
 
