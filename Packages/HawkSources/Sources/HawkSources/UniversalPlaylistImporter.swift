@@ -83,7 +83,7 @@ final class SafeRedirectSessionDelegate: NSObject, URLSessionTaskDelegate, @unch
     }
 }
 
-/// Universal playlist import and export architecture supporting Spotify, YouTube, M3U/M3U8, and JSON,
+/// Universal playlist import and export architecture supporting M3U/M3U8, and JSON,
 /// with HLS manifest isolation, advanced SSRF/DNS-rebinding protection, and DoS payload caps.
 public enum UniversalPlaylistImporter {
 
@@ -92,20 +92,18 @@ public enum UniversalPlaylistImporter {
 
     // MARK: - M3U8 Export
     public static func exportToM3U8(playlist: Playlist) -> String {
-        var lines: [String] = ["#EXTM3U", "#PLAYLIST:\(playlist.title)"]
-        for song in playlist.songs {
+        func clean(_ value: String) -> String {
+            value.components(separatedBy: .controlCharacters.union(.newlines)).joined(separator: " ")
+        }
+        var lines = ["#EXTM3U", "#PLAYLIST:\(clean(playlist.title))"]
+        for (position, song) in playlist.songs.enumerated() {
             let dur = song.duration.isFinite && song.duration > 0 ? Int(min(song.duration, 315_576_000)) : -1
-            lines.append("#EXTINF:\(dur),\(song.artist) - \(song.title)")
-            if let local = song.localFileURL {
-                lines.append(local.path)
-            } else if let uri = song.mediaUri,
-                      let url = URL(string: uri),
-                      ["https", "http"].contains(url.scheme?.lowercased() ?? "") {
-                lines.append(uri)
+            lines.append("#EXTINF:\(dur),\(clean(song.artist)) - \(clean(song.title))")
+            if let local = song.localFileURL, local.isFileURL {
+                lines.append("./" + clean(local.lastPathComponent))
             } else {
-                // M3U has no portable locator for provider catalog IDs. Keep the
-                // entry explicit instead of leaking encrypted/internal URLs.
-                lines.append("#HAWK-CATALOG-ID:\(song.id)")
+                // Never export absolute paths, provider URLs, query parameters or credentials.
+                lines.append("#HAWK-CATALOG-ID:\(position)")
             }
         }
         return lines.joined(separator: "\n")
@@ -115,7 +113,15 @@ public enum UniversalPlaylistImporter {
     public static func exportToJSON(playlist: Playlist) throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        return try encoder.encode(playlist)
+        let portable = playlist.songs.enumerated().map { index, song in
+            Song(id: "entry-\(index)", title: song.title, artist: song.artist,
+                 albumTitle: song.albumTitle, duration: song.duration)
+        }
+        var object = try JSONSerialization.jsonObject(with: encoder.encode(
+            Playlist(title: playlist.title, songs: portable, dateCreated: playlist.dateCreated,
+                     dateModified: playlist.dateModified))) as? [String: Any] ?? [:]
+        object["schemaVersion"] = 1
+        return try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
     }
 
     // MARK: - HLS vs M3U Validation
@@ -137,7 +143,7 @@ public enum UniversalPlaylistImporter {
         var tracks: [(title: String, artist: String, duration: TimeInterval)] = []
         var playlistTitle = "Imported Playlist"
 
-        let lines = content.components(separatedBy: .newlines)
+        let lines = content.trimmingCharacters(in: CharacterSet(charactersIn: "\u{FEFF}")).components(separatedBy: .newlines)
         var pendingDuration: TimeInterval = 0
         var pendingArtist = "Unknown Artist"
         var pendingTitle = "Unknown Title"
@@ -149,6 +155,9 @@ public enum UniversalPlaylistImporter {
             if line.hasPrefix("#PLAYLIST:") {
                 playlistTitle = line.replacingOccurrences(of: "#PLAYLIST:", with: "").trimmingCharacters(in: .whitespaces)
             } else if line.hasPrefix("#EXTINF:") {
+                pendingArtist = "Unknown Artist"
+                pendingTitle = "Unknown Title"
+                pendingDuration = 0
                 let meta = line.replacingOccurrences(of: "#EXTINF:", with: "")
                 let parts = meta.components(separatedBy: ",")
                 if let durStr = parts.first, let sec = Double(durStr), sec.isFinite {
@@ -164,8 +173,12 @@ public enum UniversalPlaylistImporter {
                         pendingTitle = fullInfo.trimmingCharacters(in: .whitespaces)
                     }
                 }
-            } else if !line.hasPrefix("#") {
-                if !line.isEmpty {
+            } else if !line.hasPrefix("#") || line.hasPrefix("#HAWK-CATALOG-ID:") {
+                if pendingTitle == "Unknown Title" && !line.hasPrefix("#") {
+                    let file = line.replacingOccurrences(of: "\\", with: "/").split(separator: "?").first
+                    pendingTitle = URL(fileURLWithPath: String(file ?? "")).deletingPathExtension().lastPathComponent
+                }
+                if !pendingTitle.isEmpty {
                     tracks.append((title: pendingTitle, artist: pendingArtist, duration: pendingDuration))
                 }
                 pendingDuration = 0
@@ -180,6 +193,10 @@ public enum UniversalPlaylistImporter {
     // MARK: - JSON Import
     public static func parseJSON(data: Data) throws -> Playlist {
         guard data.count <= maxPayloadBytes else { throw HawkError.decodeError("Playlist exceeds 5 MB") }
+        if let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let schema = object["schemaVersion"], schema as? Int != 1 {
+            throw HawkError.decodeError("Unsupported playlist version")
+        }
         if let playlist = try? JSONDecoder().decode(Playlist.self, from: data) {
             return playlist
         }
@@ -357,10 +374,9 @@ public enum UniversalPlaylistImporter {
     // MARK: - Safe URL Importer
     public static func fetchTracksFromURL(_ urlString: String) async throws -> (title: String, tracks: [(title: String, artist: String, duration: TimeInterval)]) {
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let spotifyId = SpotifyImporter.extractPlaylistId(from: trimmed) {
-            let meta = try await SpotifyImporter.fetchPlaylist(playlistId: spotifyId)
-            let trackList = meta.tracks.map { ($0.title, $0.artist, $0.duration) }
-            return (meta.title, trackList)
+        let host = URL(string: trimmed)?.host?.lowercased() ?? ""
+        if trimmed.lowercased().hasPrefix("spotify:") || host == "spotify.com" || host.hasSuffix(".spotify.com") || host == "spotify.link" {
+            throw HawkError.networkError("Spotify link imports are unavailable. Choose an M3U or HAWK JSON file.")
         }
 
         guard let url = URL(string: trimmed), url.scheme?.lowercased() == "https" else {
@@ -389,48 +405,35 @@ public enum UniversalPlaylistImporter {
     // MARK: - Universal Resolver
     public static func matchAndImport(
         tracks: [(title: String, artist: String, duration: TimeInterval)],
-        playlistTitle: String,
-        resolver: SourceResolver = .shared
-    ) async -> PlaylistImportResult {
-        var ordered: [ImportedTrackItem] = []
+        playlistTitle: String
+    ) async throws -> PlaylistImportResult {
+        guard !tracks.isEmpty, tracks.count <= 10_000 else { throw HawkError.decodeError("Choose 1 to 10,000 tracks") }
+        let local = await LocalLibrarySource().scanLocalTracks()
+        let saved = await DownloadManager.shared.getDownloadedSongs()
+        return try matchLocal(tracks, title: playlistTitle, catalog: local + saved)
+    }
 
-        let saavn = JioSaavnSource()
-
-        for (index, t) in tracks.prefix(10_000).enumerated() {
-            if Task.isCancelled { break }
-            let query = "\(t.title) \(t.artist)".trimmingCharacters(in: .whitespaces)
-            let results = (try? await saavn.search(query: query)) ?? []
-
-            var bestMatch: Song?
-            var highestScore: Double = 0.0
-
-            for candidate in results {
-                let score = TrackMatcher.matchScore(
-                    titleA: t.title,
-                    artistA: t.artist,
-                    durationA: t.duration,
-                    titleB: candidate.title,
-                    artistB: candidate.artist,
-                    durationB: candidate.duration
-                )
-                if score > highestScore {
-                    highestScore = score
-                    bestMatch = candidate
-                }
-            }
-
-            if highestScore >= TrackMatcher.confidenceThreshold, let winner = bestMatch {
-                ordered.append(ImportedTrackItem(id: index, title: t.title, artist: t.artist, duration: t.duration, matchedSong: winner, matchConfidence: highestScore))
-            } else if highestScore >= 0.40, let winner = bestMatch {
-                ordered.append(ImportedTrackItem(id: index, title: t.title, artist: t.artist, duration: t.duration, matchedSong: winner, matchConfidence: highestScore))
-            } else {
-                ordered.append(ImportedTrackItem(id: index, title: t.title, artist: t.artist, duration: t.duration))
-            }
+    static func matchLocal(_ tracks: [(title: String, artist: String, duration: TimeInterval)],
+                           title: String, catalog: [Song]) throws -> PlaylistImportResult {
+        func key(_ value: String) -> String {
+            value.trimmingCharacters(in: .whitespacesAndNewlines)
+                .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
         }
-
-        return PlaylistImportResult(
-            playlistTitle: playlistTitle,
-            orderedTracks: ordered
-        )
+        let byTitle = Dictionary(grouping: catalog, by: { key($0.title) })
+        let exact = Dictionary(grouping: catalog, by: { [key($0.title), key($0.artist)] })
+        let entries = try tracks.enumerated().map { index, track -> ImportedTrackItem in
+            try Task.checkCancellation()
+            let name = key(track.title)
+            guard !name.isEmpty, track.title.count < 4096, track.artist.count < 4096,
+                  track.duration.isFinite, (0...315_576_000).contains(track.duration) else {
+                throw HawkError.decodeError("Invalid track at row \(index + 1)")
+            }
+            let candidates = exact[[name, key(track.artist)]]
+            let song = candidates?.first ?? byTitle[name]?.first
+            let close = song.map { track.duration == 0 || $0.duration == 0 || abs($0.duration - track.duration) <= 3 } ?? false
+            return ImportedTrackItem(id: index, title: track.title, artist: track.artist, duration: track.duration,
+                matchedSong: song, matchConfidence: song == nil ? 0 : (candidates?.count == 1 && close ? 1 : 0.5))
+        }
+        return PlaylistImportResult(playlistTitle: title, orderedTracks: entries)
     }
 }

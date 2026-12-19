@@ -71,7 +71,7 @@ public struct PlaylistImportView: View {
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundColor(HawkTheme.textPrimary)
 
-                    TextField("https://open.spotify.com/playlist/...", text: $urlInput)
+                    TextField("https://example.org/music.m3u", text: $urlInput)
                         .padding()
                         .background(HawkTheme.cardBackground)
                         .cornerRadius(12)
@@ -81,7 +81,7 @@ public struct PlaylistImportView: View {
                         .textInputAutocapitalization(.never)
 #endif
 
-                    Text("Supports Spotify playlist metadata and public HTTPS M3U/M3U8 or HAWK JSON files.")
+                    Text("Supports public HTTPS M3U/M3U8 or HAWK JSON files.")
                         .font(.caption)
                         .foregroundColor(HawkTheme.textTertiary)
 
@@ -192,7 +192,7 @@ public struct PlaylistImportView: View {
             // Tracks Preview List
             List {
                 Section(header: Text("Matched Songs (\(result.matchedTracks.count))").foregroundColor(HawkTheme.textSecondary)) {
-                    ForEach(result.matchedTracks) { song in
+                    ForEach(Array(result.matchedTracks.enumerated()), id: \.offset) { _, song in
                         HStack {
                             Image(systemName: "checkmark.circle.fill")
                                 .foregroundColor(.green)
@@ -297,7 +297,7 @@ public struct PlaylistImportView: View {
                 let parsed = try await UniversalPlaylistImporter.fetchTracksFromURL(urlInput)
                 progressMessage = "Matching \(parsed.tracks.count) tracks..."
 
-                let result = await UniversalPlaylistImporter.matchAndImport(
+                let result = try await UniversalPlaylistImporter.matchAndImport(
                     tracks: parsed.tracks,
                     playlistTitle: parsed.title
                 )
@@ -350,13 +350,13 @@ public struct PlaylistImportView: View {
                             return
                         }
                         progressMessage = "Matching \(parsed.tracks.count) tracks..."
-                        let res = await UniversalPlaylistImporter.matchAndImport(tracks: parsed.tracks, playlistTitle: parsed.title)
+                        let res = try await UniversalPlaylistImporter.matchAndImport(tracks: parsed.tracks, playlistTitle: parsed.title)
                         self.editablePlaylistTitle = res.playlistTitle
                         self.importResult = res
                     } else if let jsonPlaylist = try? UniversalPlaylistImporter.parseJSON(data: data) {
-                        let res = PlaylistImportResult(playlistTitle: jsonPlaylist.title, orderedTracks: jsonPlaylist.songs.enumerated().map { index, song in
-                            ImportedTrackItem(id: index, title: song.title, artist: song.artist, duration: song.duration, matchedSong: song, matchConfidence: 1)
-                        })
+                        let res = try await UniversalPlaylistImporter.matchAndImport(
+                            tracks: jsonPlaylist.songs.map { ($0.title, $0.artist, $0.duration) },
+                            playlistTitle: jsonPlaylist.title)
                         self.editablePlaylistTitle = res.playlistTitle
                         self.importResult = res
                     } else {
@@ -381,10 +381,8 @@ public struct PlaylistImportView: View {
             let finalSongs: [Song] = result.orderedTracks.compactMap { item in
                 if item.matchConfidence >= TrackMatcher.confidenceThreshold { return item.matchedSong }
                 if approvedAmbiguousTrackIDs.contains(item.id) { return item.matchedSong }
-                if item.matchedSong == nil {
-                    return Song(id: "import-metadata-\(item.id)-\(item.title)-\(item.artist)", title: item.title, artist: item.artist, duration: item.duration, sourceId: "import-metadata")
-                }
-                return nil
+                return Song(id: "import-metadata-\(UUID().uuidString)", title: item.title, artist: item.artist,
+                            duration: item.duration, sourceId: "import-metadata")
             }
 
             let title = editablePlaylistTitle.trimmingCharacters(in: .whitespaces).isEmpty

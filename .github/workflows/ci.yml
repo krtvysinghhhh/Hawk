@@ -13,14 +13,19 @@ concurrency:
 jobs:
   verify:
     name: Build & Verify
-    runs-on: macos-26
+    runs-on: macos-latest
 
     steps:
       - name: Checkout Code
         uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
 
       - name: Report toolchain
         run: |
+          git rev-parse HEAD
+          sw_vers
           xcodebuild -version
           swift --version
 
@@ -32,6 +37,32 @@ jobs:
 
       - name: Generate Xcode Project
         run: xcodegen generate
+
+      - name: Compile simulator Debug
+        run: xcodebuild build -project HAWK.xcodeproj -scheme HAWK -configuration Debug -destination "generic/platform=iOS Simulator" -derivedDataPath ./SimBuild CODE_SIGNING_ALLOWED=NO
+
+      - name: Simulator launch and appearance smoke
+        run: |
+          set -euo pipefail
+          device=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; ds=[d for k,v in json.load(sys.stdin)["devices"].items() if "iOS" in k for d in v if d["name"].startswith("iPhone")]; print(next((d for d in ds if d["name"]=="iPhone 12"), ds[0])["udid"])')
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl list devices | grep "$device"
+          xcrun simctl install "$device" SimBuild/Build/Products/Debug-iphonesimulator/HAWK.app
+          mkdir -p evidence
+          for mode in light dark; do
+            xcrun simctl ui "$device" appearance "$mode"
+            pid=$(xcrun simctl launch --terminate-running-process "$device" com.hawk.music | awk '{print $NF}')
+            sleep 5
+            ps -p "$pid" -o comm= | grep 'HAWK'
+            xcrun simctl io "$device" screenshot "evidence/$mode.png"
+          done
+          xcrun simctl shutdown "$device"
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Simulator-Smoke
+          path: evidence/*.png
+          if-no-files-found: error
 
       - name: Validate iOS Release Build
         run: |
@@ -50,14 +81,14 @@ jobs:
           mkdir -p build/Payload
           cp -R DerivedData/Build/Products/Release-iphoneos/HAWK.app build/Payload/
           cd build
-          /usr/bin/zip -qry HAWK-1.5.1-build.9-unsigned.ipa Payload
-          shasum -a 256 HAWK-1.5.1-build.9-unsigned.ipa > HAWK-1.5.1-build.9-unsigned.ipa.sha256
+          /usr/bin/zip -qry HAWK-1.6.2-build.12-unsigned.ipa Payload
+          shasum -a 256 HAWK-1.6.2-build.12-unsigned.ipa > HAWK-1.6.2-build.12-unsigned.ipa.sha256
 
       - name: Upload SideStore artifact
         uses: actions/upload-artifact@v6
         with:
-          name: HAWK-1.5.1-build.9-unsigned
+          name: HAWK-1.6.2-build.12-unsigned
           path: |
-            build/HAWK-1.5.1-build.9-unsigned.ipa
-            build/HAWK-1.5.1-build.9-unsigned.ipa.sha256
+            build/HAWK-1.6.2-build.12-unsigned.ipa
+            build/HAWK-1.6.2-build.12-unsigned.ipa.sha256
           if-no-files-found: error

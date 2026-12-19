@@ -1,4 +1,16 @@
+# HAWK 1.6.1 Build 11 · internal validation
+
+[Hosted baseline](https://github.com/krtvysinghhhh/Hawk/actions/runs/49120993197) passed the Swift step before cancellation during subsequent build work. Check [draft PR](https://github.com/krtvysinghhhh/Hawk/pull/3) for exact candidate results. Swift fixtures exercise synthetic data only. Physical testing blocked. See [device checklist](SPOTIFY_SETUP.md).
+
+## Historical record
+
 # HAWK 1.5 verification status
+
+## Build 10 Connected Libraries candidate
+
+Deterministic Connected Libraries tests were added for multi-page publication, rollback after partial failure, duplicate/order retention, idempotency, account isolation, scoped disconnect cleanup, late-response rejection, non-authoritative/cursor-loop rejection, unavailable-entry persistence, valid YouTube likes parameters, typed HTTP/offline failures and recommendation diversity/hiding. Exact compiled totals remain pending candidate CI.
+
+Physical-device, simulator, live OAuth, upstream mutation, background scheduling, accessibility and performance checks are not claimed in this implementation environment.
 
 ## Build 9 change verification
 
